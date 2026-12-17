@@ -113,6 +113,100 @@ When a servlet is registered or re-mapped, HotBrew says so:
 [HotBrew] Tomcat: registered PriceServlet, mapped /price
 ```
 
+### Tomcat in Docker
+
+HotBrew runs inside the container, in Tomcat's JVM, so two things have to get in there: the agent
+jar and your freshly compiled classes. You keep compiling on your machine as usual. The examples
+use the official `tomcat` image, where Tomcat lives in `/usr/local/tomcat`.
+
+**With bind mounts** (the simplest setup). `compose.yaml`:
+
+```yaml
+services:
+  tomcat:
+    image: tomcat:11.0-jdk21
+    ports:
+      - "8080:8080"
+    environment:
+      CATALINA_OPTS: "-javaagent:/opt/hotbrew/hotbrew-agent.jar"
+    volumes:
+      - ./tools/hotbrew-agent.jar:/opt/hotbrew/hotbrew-agent.jar:ro
+      - ./target/shop-1.0:/usr/local/tomcat/webapps/shop
+```
+
+The first volume brings the agent in, the second mounts the exploded application (the directory
+that contains `WEB-INF`) where Tomcat deploys from. `CATALINA_OPTS` is picked up by the image's
+start script, so no `setenv.sh` is needed. The same with plain `docker run`:
+
+```
+docker run --rm -p 8080:8080 \
+  -e CATALINA_OPTS="-javaagent:/opt/hotbrew/hotbrew-agent.jar" \
+  -v "$PWD/tools/hotbrew-agent.jar:/opt/hotbrew/hotbrew-agent.jar:ro" \
+  -v "$PWD/target/shop-1.0:/usr/local/tomcat/webapps/shop" \
+  tomcat:11.0-jdk21
+```
+
+Start it and check the container log (`docker compose logs -f tomcat`). The path is the one
+inside the container:
+
+```
+[HotBrew] Watching /usr/local/tomcat/webapps/shop/WEB-INF/classes
+```
+
+Now compile on the host (IDE, `mvn compile war:exploded`, Gradle), and the log shows
+`[HotBrew] Reloaded 1 class in ...`.
+
+**Without bind mounts: Compose Watch.** If the application is copied into the image, let Compose
+copy changed class files into the running container. `Dockerfile`:
+
+```dockerfile
+FROM tomcat:11.0-jdk21
+COPY tools/hotbrew-agent.jar /opt/hotbrew/hotbrew-agent.jar
+COPY target/shop-1.0/ /usr/local/tomcat/webapps/shop/
+ENV CATALINA_OPTS="-javaagent:/opt/hotbrew/hotbrew-agent.jar"
+```
+
+`compose.yaml`:
+
+```yaml
+services:
+  tomcat:
+    build: .
+    ports:
+      - "8080:8080"
+    develop:
+      watch:
+        - action: sync
+          path: ./target/shop-1.0
+          target: /usr/local/tomcat/webapps/shop
+```
+
+Run `docker compose up --build --watch`. Use the `sync` action only: `sync+restart` and `rebuild`
+restart the container, which is exactly what HotBrew makes unnecessary.
+
+**If nothing reloads**, the change notifications are not reaching the container. HotBrew relies
+on the operating system reporting file changes, and with a bind mount that depends on how Docker
+shares files with your machine:
+
+| Host | Bind mounts |
+| --- | --- |
+| Linux (Docker Engine) | Work. |
+| macOS (Docker Desktop) | Normally work with the default file sharing. |
+| Windows (Docker Desktop, WSL 2) | Work only when the project is stored in the WSL 2 Linux file system (`\\wsl$\...`), not on a Windows drive such as `C:\`. Docker does not pass change notifications for Windows drives into Linux containers. |
+
+Where bind mounts don't deliver notifications, use the Compose Watch setup above: it writes the
+files inside the container, so the changes are always seen.
+
+A few more points for containers:
+
+- **Use the agent only in a development image or compose file**, not in the image you ship.
+- **Mount the exploded directory, not a `.war` file**, and mount it under `webapps/` (or point a
+  context `docBase` at wherever you mount it).
+- **The image needs JDK 17 or newer** (for example `tomcat:11.0-jdk21`, `tomcat:10.1-jdk17`).
+- If your build writes classes to another directory than the one Tomcat serves (see above), mount
+  that directory too and name it with `dirs=`, using the path inside the container:
+  `-javaagent:/opt/hotbrew/hotbrew-agent.jar=dirs=/work/classes`.
+
 ### Things to know
 
 - **Servlet instances are kept**, so `init()` does not run again. State set up there (or cached
