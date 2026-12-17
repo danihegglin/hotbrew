@@ -1,17 +1,133 @@
 # HotBrew
 
-Open source hot reloading for the JVM. Edit code, compile, and the running application picks up
-the change in a few milliseconds, without a restart, including changes the JVM normally refuses:
-new methods, new fields, new lambdas, new endpoints, new injected dependencies.
+Open source hot reloading for Java web applications on Tomcat, and for any other JVM application.
+Edit code, compile, and the running application picks up the change in a few milliseconds:
+no context reload, no redeploy, no restart, sessions intact. That includes changes the JVM
+normally refuses: new methods, new fields, new lambdas, new servlets, new endpoints, new injected
+dependencies.
 
 HotBrew is a single Java agent (about 300 KB, no dependencies beyond a shaded ASM). It works on
-any JDK 17+ and switches to native redefinition when it runs on JetBrains Runtime.
+any JDK 17+, with standalone and embedded Tomcat, and has built-in support for Spring, Hibernate
+and Jackson. On JetBrains Runtime it switches to native redefinition.
 
 ```
-[HotBrew] Watching [/work/shop/target/classes]
+[HotBrew] Watching /work/shop/target/shop-1.0/WEB-INF/classes
 [HotBrew] Reloaded 1 class in 5.4 ms
-[HotBrew] Spring: refreshed [orderController], added [discountService], 2 request mapping(s) re-registered
+[HotBrew] Tomcat: registered PriceServlet, mapped /price
 ```
+
+## HotBrew on Tomcat
+
+HotBrew works with standalone Tomcat and with embedded Tomcat (Spring Boot or your own launcher).
+It replaces Tomcat's own context reload: classes change in place, the web application keeps
+running, and sessions, the servlet context and open connections stay as they are.
+
+### Standalone Tomcat, step by step
+
+1. **Build the agent** (once): `mvn package -DskipTests` in this repository gives you
+   `target/hotbrew-agent-0.1.0-SNAPSHOT.jar`. Copy it somewhere stable, for example
+   `/home/you/tools/hotbrew-agent.jar`.
+
+2. **Add the agent to Tomcat's JVM.** Create or edit `bin/setenv.sh` in the Tomcat directory:
+
+   ```
+   export CATALINA_OPTS="$CATALINA_OPTS -javaagent:/home/you/tools/hotbrew-agent.jar"
+   ```
+
+   On Windows, `bin\setenv.bat`:
+
+   ```
+   set "CATALINA_OPTS=%CATALINA_OPTS% -javaagent:C:\tools\hotbrew-agent.jar"
+   ```
+
+   Use `CATALINA_OPTS`, not `JAVA_OPTS`: `JAVA_OPTS` is also used by `shutdown.sh`, which would
+   start a second agent for the short-lived stop command.
+
+3. **Deploy the application as a directory, not as a `.war` file.** HotBrew watches class files
+   on disk, and classes packed inside an archive can't change. Either copy the exploded
+   application to `webapps/shop/`, or point a context at your build output in
+   `conf/Catalina/localhost/shop.xml`:
+
+   ```xml
+   <Context docBase="/work/shop/target/shop-1.0" reloadable="false" />
+   ```
+
+   `mvn war:exploded` (or `mvn package`) produces that directory with Maven; with Gradle, a
+   `Sync` task that copies `war` contents does the same.
+
+4. **Leave `reloadable` off** (it is off by default). With `reloadable="true"` Tomcat restarts
+   the whole web application on every class change, which is the slow thing HotBrew replaces.
+
+5. **Start Tomcat** (`bin/catalina.sh run`). For each web application you see a line like:
+
+   ```
+   [HotBrew] Watching /work/shop/target/shop-1.0/WEB-INF/classes
+   ```
+
+   No `dirs` option is needed: HotBrew asks each web application's class loader where its
+   classes are. Several applications in one Tomcat are all watched, each with its own classes.
+
+6. **Edit and compile.** Whatever puts new class files into `WEB-INF/classes` triggers the
+   reload, and the next request runs the new code:
+
+   ```
+   [HotBrew] Reloaded 1 class in 5.2 ms
+   ```
+
+If your build compiles to another directory first (for example `target/classes`) and only copies
+into the exploded application when packaging, either copy after each compile or watch the compile
+output as well: `-javaagent:hotbrew-agent.jar=dirs=/work/shop/target/classes`.
+
+### From the IDE
+
+**IntelliJ IDEA** (Tomcat run configuration): put the `-javaagent:` option into *VM options*,
+deploy the *exploded* artifact (`shop:war exploded`), and set *On 'Update' action* and
+*On frame deactivation* to *Update classes and resources*. IntelliJ then copies freshly compiled
+classes into the exploded directory and HotBrew reloads them. Don't choose *Redeploy* or
+*Restart server* there, those throw the running application away.
+
+**Eclipse** (WTP server): add the option in the server's launch configuration under
+*Arguments > VM arguments*, and in the server editor turn *Auto reloading* off for the module
+(*Modules > Edit*), so that Tomcat doesn't restart the context on each change.
+
+### Embedded Tomcat
+
+With Spring Boot, or any application that starts Tomcat itself from class directories, there is
+nothing Tomcat-specific to do: start the application with the agent as shown in
+[Other ways to start](#using-hotbrew). If your own launcher mounts a web application directory, its
+`WEB-INF/classes` is found the same way as on standalone Tomcat.
+
+### What reloads on Tomcat
+
+| Change | Result |
+| --- | --- |
+| Code in servlets, filters, listeners and any other class in `WEB-INF/classes` | Reloaded in place; existing servlet instances and sessions are kept |
+| New methods, fields and classes | Work as everywhere else (see [What reloads](#what-reloads)) |
+| New servlet class with `@WebServlet` | Registered and mapped, without a restart |
+| Changed `urlPatterns` / `value` on `@WebServlet` | Old patterns unmapped, new ones mapped |
+| JSP files | Recompiled by Tomcat itself, as always |
+
+When a servlet is registered or re-mapped, HotBrew says so:
+
+```
+[HotBrew] Tomcat: registered PriceServlet, mapped /price
+```
+
+### Things to know
+
+- **Servlet instances are kept**, so `init()` does not run again. State set up there (or cached
+  in fields) stays until you clear it: see [Clearing caches after a reload](#clearing-caches-after-a-reload).
+- **New `@WebFilter` and `@WebListener` classes and edits to `web.xml` are not applied.** Code
+  changes inside existing filters and listeners are. For a new filter or a changed `web.xml`,
+  restart the application once.
+- **Classes in `WEB-INF/lib/*.jar` are not watched.** If you work on a library together with the
+  application, put its class directory on the application's class path instead of the jar.
+- **A field added to a servlet that already exists** gets the value of its initializer on a
+  stock JVM. On JetBrains Runtime with enhanced redefinition it starts empty (`0`/`null`) on
+  objects created before the reload, which is how that JVM feature works.
+- Both `jakarta.servlet` and `javax.servlet` annotations are recognised. The automated test runs
+  on Tomcat 11 with its real web application class loader; older Tomcat versions use the same
+  code path but are not part of the test suite.
 
 ## Using HotBrew
 
@@ -56,15 +172,8 @@ tasks.withType(JavaExec).configureEach {
 `-javaagent:/home/you/tools/hotbrew-agent.jar`. **Eclipse / VS Code**: put the same option in the
 launch configuration's VM arguments.
 
-**Tomcat (standalone)**: in `bin/setenv.sh` (or `setenv.bat`):
-
-```
-export CATALINA_OPTS="$CATALINA_OPTS -javaagent:/home/you/tools/hotbrew-agent.jar"
-```
-
-Deploy the application as an exploded directory (an "exploded WAR" artifact in the IDE, or
-`mvn war:exploded` with a context `docBase` pointing at it). HotBrew finds each web application's
-`WEB-INF/classes` by itself. Leave the context's `reloadable` off: HotBrew replaces the restart.
+**Tomcat**: add the same option to `CATALINA_OPTS` and deploy the application as an exploded
+directory. [HotBrew on Tomcat](#hotbrew-on-tomcat) above walks through it step by step.
 
 Run from class directories, not from a packaged jar: classes inside a `.jar` or `.war` file
 aren't watched (that is what the IDE, `spring-boot:run` and `bootRun` do anyway).
@@ -184,11 +293,7 @@ persistent fields needs JetBrains Runtime, because Hibernate finds fields throug
 
 ### Tomcat
 
-Standalone and embedded (tested with Tomcat 11 and its real web application class loader, started
-programmatically). Each web application's `WEB-INF/classes` is found through its class
-loader and watched; the context is never restarted. New `@WebServlet` classes are registered and
-changed URL patterns re-mapped. If your build writes classes somewhere else and copies them into
-the exploded application, add that directory too: `-javaagent:hotbrew-agent.jar=dirs=target/classes`.
+See [HotBrew on Tomcat](#hotbrew-on-tomcat) at the top of this page.
 
 ## Performance
 
