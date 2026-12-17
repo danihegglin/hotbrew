@@ -1,0 +1,123 @@
+# HotBrew sample application
+
+A tiny web application for trying HotBrew on Tomcat in Docker. You need Docker, Java 17 or newer
+and Maven.
+
+## Start it
+
+Run these from the repository root:
+
+```
+mvn package -DskipTests              # 1. builds the agent jar
+mvn -f sample/pom.xml package        # 2. builds this sample
+cd sample
+docker compose up                    # 3. starts Tomcat with the agent
+```
+
+Wait for this line in the output:
+
+```
+[HotBrew] Watching /usr/local/tomcat/webapps/sample/WEB-INF/classes
+```
+
+Then open http://localhost:8080/sample/hello. You see:
+
+```
+Hello world!
+
+Servlet started at 16:08:06, request number 1
+```
+
+Refresh a few times. The request number counts up. Keep an eye on that line: after a reload the
+start time stays the same and the counter keeps counting, which shows that nothing was restarted.
+
+Leave `docker compose up` running, and use a second terminal in the `sample` folder for the
+steps below.
+
+## Try 1: change some code
+
+In `src/main/java/sample/Greeter.java`, change the text:
+
+```java
+        return "Hi there, " + name + "!";
+```
+
+Compile:
+
+```
+mvn compile
+```
+
+The Docker terminal prints `[HotBrew] Reloaded 1 class in ... ms`. Refresh the page: it says
+`Hi there, world!`, and the counter went on counting.
+
+## Try 2: add a method and a field
+
+A normal JVM refuses this kind of change without a restart. Replace the body of the `Greeter`
+class with:
+
+```java
+    private int greetings = 0;
+
+    public String greet(String name) {
+        return "Hi there, " + shout(name) + "! (greeting " + ++greetings + ")";
+    }
+
+    private String shout(String text) {
+        return text.toUpperCase();
+    }
+```
+
+Run `mvn compile` and refresh: `Hi there, WORLD! (greeting 1)`.
+
+## Try 3: add a new servlet
+
+Create `src/main/java/sample/TimeServlet.java`:
+
+```java
+package sample;
+
+import jakarta.servlet.annotation.WebServlet;
+import jakarta.servlet.http.HttpServlet;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+
+import java.io.IOException;
+import java.time.LocalTime;
+
+@WebServlet("/time")
+public class TimeServlet extends HttpServlet {
+    @Override
+    protected void doGet(HttpServletRequest request, HttpServletResponse response) throws IOException {
+        response.setContentType("text/plain;charset=UTF-8");
+        response.getWriter().println("It is " + LocalTime.now());
+    }
+}
+```
+
+Run `mvn compile`. The Docker terminal prints `[HotBrew] Tomcat: registered TimeServlet, mapped /time`,
+and http://localhost:8080/sample/time works.
+
+## Stop it
+
+Press Ctrl+C in the Docker terminal, then `docker compose down`.
+
+## If something does not work
+
+- **`docker compose up` fails or the page gives 404:** steps 1 and 2 have to run before step 3,
+  because the container mounts the files they build. If you started Docker first, run
+  `docker compose down`, delete the `target` folders Docker created (they may belong to root:
+  `sudo rm -rf target ../target`), and start again from step 1.
+- **Nothing is reloaded after `mvn compile`:** on Windows, the repository has to be inside the
+  WSL 2 file system, not on a drive such as `C:\`. See "Tomcat in Docker" in the main README.
+- **Port 8080 is taken:** change `"8080:8080"` in `compose.yaml` to, for example, `"8081:8080"`
+  and use that port in the browser.
+- **You build from an IDE instead of Maven:** that works as long as the IDE writes its class
+  files to `sample/target/classes`, which is the default for a Maven project.
+
+## How it is wired
+
+`compose.yaml` mounts three things into the official `tomcat:11.0-jdk21` image: the agent jar,
+the exploded application (`target/sample`), and the compiler output (`target/classes`) on top of
+the application's `WEB-INF/classes`. The agent is switched on with `CATALINA_OPTS`. Nothing in
+the application itself knows about HotBrew.

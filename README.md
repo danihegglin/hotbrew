@@ -22,6 +22,9 @@ HotBrew works with standalone Tomcat and with embedded Tomcat (Spring Boot or yo
 It replaces Tomcat's own context reload: classes change in place, the web application keeps
 running, and sessions, the servlet context and open connections stay as they are.
 
+To see it working before you set up your own project, run the [sample application](sample/README.md):
+a small servlet application on Tomcat in Docker, with three changes to try.
+
 ### Standalone Tomcat, step by step
 
 1. **Build the agent** (once): `mvn package -DskipTests` in this repository gives you

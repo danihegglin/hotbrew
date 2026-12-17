@@ -20,6 +20,8 @@ jobs:
           java-version: ${{ matrix.java }}
           cache: maven
       - run: mvn -B verify
+      - name: Build the sample application
+        run: mvn -B -f sample/pom.xml package
 
   jetbrains-runtime:
     name: JetBrains Runtime 21 (enhanced redefinition)
