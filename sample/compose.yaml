@@ -1,0 +1,16 @@
+# Tomcat with the HotBrew agent and this sample application.
+# Build first (see README.md): the three paths on the left must exist before you start.
+services:
+  tomcat:
+    image: tomcat:11.0-jdk21
+    ports:
+      - "8080:8080"
+    environment:
+      CATALINA_OPTS: "-javaagent:/hotbrew-agent.jar"
+    volumes:
+      # the agent, built in the repository root
+      - ../target/hotbrew-agent-0.1.0-SNAPSHOT.jar:/hotbrew-agent.jar:ro
+      # the exploded web application
+      - ./target/sample:/usr/local/tomcat/webapps/sample
+      # the compiler's output directory, so that a plain "mvn compile" is enough to reload
+      - ./target/classes:/usr/local/tomcat/webapps/sample/WEB-INF/classes
