@@ -199,15 +199,14 @@ class SpringReloadTest {
         write("PersonDto", DTO.formatted("fullName", ""));
         compile();
         awaitLine("Reloaded");
-        Thread.sleep(500);
-        assertEquals("[{\"fullName\":\"Ada\"}]", get("/people"), logText());
+        awaitGet("[{\"fullName\":\"Ada\"}]", "/people");
         assertEquals("1", get("/hits"), logText());
 
         // Hibernate: the entity now maps to another table, which hbm2ddl creates on rebuild
         write("Person", PERSON.formatted("person_v2", ""));
         compile();
         awaitLine("Hibernate: rebuilt");
-        assertEquals("[]", get("/people"), logText());
+        awaitGet("[]", "/people");
         assertEquals("1", get("/add?name=Grace"));
 
         if (Harness.enhanced()) {
@@ -218,6 +217,11 @@ class SpringReloadTest {
             awaitLine("Hibernate: rebuilt");
             assertEquals("2", get("/add?name=Edsger"), logText());
             String people = get("/people");
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+            while (!people.contains("\"age\":36") && System.nanoTime() < deadline) {
+                Thread.sleep(50); // the DTO may arrive in a later batch than the entity
+                people = get("/people");
+            }
             org.junit.jupiter.api.Assertions.assertTrue(people.contains("\"age\":36"), people + "\n" + logText());
         }
     }
