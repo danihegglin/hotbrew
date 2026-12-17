@@ -35,7 +35,7 @@ final class Transformer implements ClassFileTransformer {
                     captured.put(redefining, bytes);
                 }
                 // keep the load-time stubs in every new version so the class shape stays the same
-                if (stubs && engine.apps().isApp(pd)) return ObjectStubs.add(bytes);
+                if (stubs && !engine.isEnhanced() && engine.apps().isApp(pd)) return ObjectStubs.add(bytes);
                 return null;
             }
             if (name == null || loader == null || name.contains("$$HB$") || !engine.apps().isApp(pd)) return null;

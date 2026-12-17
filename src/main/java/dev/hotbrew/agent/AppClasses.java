@@ -35,12 +35,17 @@ final class AppClasses {
     }
 
     boolean isApp(String internalName) {
-        return byName.computeIfAbsent(internalName, n -> {
-            for (Path root : roots) {
-                if (Files.isRegularFile(root.resolve(n + ".class"))) return Boolean.TRUE;
+        Boolean known = byName.get(internalName);
+        if (known != null) return known;
+        boolean found = false;
+        for (Path root : roots) {
+            if (Files.isRegularFile(root.resolve(internalName + ".class"))) {
+                found = true;
+                break;
             }
-            return Boolean.FALSE;
-        });
+        }
+        byName.put(internalName, found);
+        return found;
     }
 
     boolean isApp(ProtectionDomain pd) {
@@ -49,14 +54,22 @@ final class AppClasses {
         if (cs == null) return false;
         URL url = cs.getLocation();
         if (url == null || !"file".equals(url.getProtocol())) return false;
-        return byLocation.computeIfAbsent(url.toString(), u -> {
-            try {
-                Path p = Paths.get(url.toURI()).toAbsolutePath().normalize();
-                for (Path root : roots) if (p.startsWith(root) || root.startsWith(p) && p.equals(root)) return Boolean.TRUE;
-            } catch (Exception ignored) {
-                // not a local path
+        String key = url.toString();
+        Boolean known = byLocation.get(key);
+        if (known != null) return known;
+        boolean found = false;
+        try {
+            Path p = Paths.get(url.toURI()).toAbsolutePath().normalize();
+            for (Path root : roots) {
+                if (p.equals(root)) {
+                    found = true;
+                    break;
+                }
             }
-            return Boolean.FALSE;
-        });
+        } catch (Exception ignored) {
+            // not a local path
+        }
+        byLocation.put(key, found);
+        return found;
     }
 }

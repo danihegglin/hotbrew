@@ -2,16 +2,15 @@ package dev.hotbrew.agent;
 
 import java.io.IOException;
 import java.nio.file.ClosedWatchServiceException;
+import java.nio.file.DirectoryStream;
+import java.nio.file.LinkOption;
 import java.nio.file.FileSystems;
-import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardWatchEventKinds;
 import java.nio.file.WatchEvent;
 import java.nio.file.WatchKey;
 import java.nio.file.WatchService;
-import java.nio.file.attribute.BasicFileAttributes;
 import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
@@ -32,26 +31,35 @@ final class Watcher implements Runnable {
 
     Watcher(Iterable<Path> roots, int quietMillis, Consumer<Set<Path>> sink) throws IOException {
         this.ws = FileSystems.getDefault().newWatchService();
+        // without this the JVM spends ~300 ms at exit waiting on the inotify poller thread
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            try {
+                ws.close();
+            } catch (IOException ignored) {
+                // exiting anyway
+            }
+        }, "hotbrew-watcher-close"));
         this.quietMillis = quietMillis;
         this.sink = sink;
         for (Path r : roots) registerTree(r, null);
     }
 
-    private void registerTree(Path root, Set<Path> found) throws IOException {
-        Files.walkFileTree(root, new SimpleFileVisitor<>() {
-            @Override
-            public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) throws IOException {
-                WatchKey k = dir.register(ws, StandardWatchEventKinds.ENTRY_CREATE, StandardWatchEventKinds.ENTRY_MODIFY);
-                keys.put(k, dir);
-                return FileVisitResult.CONTINUE;
+    /**
+     * Watches a directory tree. Class files are recognised by name, so only other entries cost a
+     * stat call: big output directories register quickly.
+     */
+    private void registerTree(Path dir, Set<Path> found) throws IOException {
+        WatchKey k = dir.register(ws, StandardWatchEventKinds.ENTRY_CREATE, StandardWatchEventKinds.ENTRY_MODIFY);
+        keys.put(k, dir);
+        try (DirectoryStream<Path> entries = Files.newDirectoryStream(dir)) {
+            for (Path p : entries) {
+                if (p.getFileName().toString().endsWith(".class")) {
+                    if (found != null) found.add(p);
+                } else if (Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS)) {
+                    registerTree(p, found);
+                }
             }
-
-            @Override
-            public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
-                if (found != null) found.add(file);
-                return FileVisitResult.CONTINUE;
-            }
-        });
+        }
     }
 
     @Override

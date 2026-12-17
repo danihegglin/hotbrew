@@ -1,4 +1,4 @@
 -------------------------------------------------------------------------------
 Test set: dev.hotbrew.it.ReloadTest
 -------------------------------------------------------------------------------
-Tests run: 12, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 3.732 s -- in dev.hotbrew.it.ReloadTest
+Tests run: 12, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 3.506 s -- in dev.hotbrew.it.ReloadTest

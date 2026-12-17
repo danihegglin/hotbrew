@@ -5,9 +5,11 @@
 /home/user/hotbrew/src/main/java/dev/hotbrew/agent/Main.java
 /home/user/hotbrew/src/main/java/dev/hotbrew/agent/ReloadEngine.java
 /home/user/hotbrew/src/main/java/dev/hotbrew/agent/ReloadListener.java
+/home/user/hotbrew/src/main/java/dev/hotbrew/agent/Structural.java
 /home/user/hotbrew/src/main/java/dev/hotbrew/agent/Transformer.java
 /home/user/hotbrew/src/main/java/dev/hotbrew/agent/Watcher.java
 /home/user/hotbrew/src/main/java/dev/hotbrew/core/Analysis.java
+/home/user/hotbrew/src/main/java/dev/hotbrew/core/ClassFiles.java
 /home/user/hotbrew/src/main/java/dev/hotbrew/core/Context.java
 /home/user/hotbrew/src/main/java/dev/hotbrew/core/Keys.java
 /home/user/hotbrew/src/main/java/dev/hotbrew/core/ObjectStubs.java

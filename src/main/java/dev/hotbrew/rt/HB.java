@@ -307,7 +307,23 @@ public final class HB {
                     }
                 }
             }
-            return lookupIn(owner, caller).findStatic(owner, name, mt);
+            MethodHandle r = retired(caller, owner, name, mt, key, true);
+            return r != null ? r : lookupIn(owner, caller).findStatic(owner, name, mt);
+        }
+
+        /** A method that an earlier version added and the current one dropped (old code still running). */
+        private static MethodHandle retired(Lookup caller, Class<?> start, String name, MethodType mt, String key,
+                                            boolean isStatic) throws ReflectiveOperationException {
+            for (Class<?> x = start; x != null; x = x.getSuperclass()) {
+                ClassState st = Registry.get(x);
+                if (st == null) continue;
+                Class<?> k = st.retiredMethods.get(key);
+                if (k != null && st.retiredStatic.get(key) == isStatic) {
+                    MethodType cmt = isStatic ? mt : mt.insertParameterTypes(0, st.clazz);
+                    return lookupIn(k, caller).findStatic(k, name, cmt);
+                }
+            }
+            return null;
         }
 
         private static MethodHandle virtualMethod(Lookup caller, Class<?> owner, String name, MethodType mt, String key,
@@ -332,7 +348,13 @@ public final class HB {
                 }
                 for (Class<?> j : i.getInterfaces()) queue.add(j);
             }
-            return lookupIn(owner, caller).findVirtual(owner, name, mt);
+            try {
+                return lookupIn(owner, caller).findVirtual(owner, name, mt);
+            } catch (NoSuchMethodException e) {
+                MethodHandle r = retired(caller, start, name, mt, key, false);
+                if (r == null) throw e;
+                return r;
+            }
         }
 
         private static MethodHandle declaredVirtual(Lookup caller, Class<?> x, String name, MethodType mt, String key)
@@ -362,7 +384,13 @@ public final class HB {
             if (owner == host) {
                 ClassState st = Registry.get(host);
                 if (st != null && st.companionMethods.containsKey(key)) return companion(caller, st, name, mt, false);
-                return hl.findSpecial(host, name, mt, host);
+                try {
+                    return hl.findSpecial(host, name, mt, host);
+                } catch (NoSuchMethodException e) {
+                    MethodHandle r = retired(caller, host, name, mt, key, false);
+                    if (r == null) throw e;
+                    return r;
+                }
             }
             for (Class<?> x = owner; x != null; x = x.getSuperclass()) {
                 ClassState st = Registry.get(x);
@@ -376,7 +404,13 @@ public final class HB {
                     return hl.findSpecial(x, name, mt, host);
                 }
             }
-            return hl.findSpecial(owner, name, mt, host);
+            try {
+                return hl.findSpecial(owner, name, mt, host);
+            } catch (NoSuchMethodException e) {
+                MethodHandle r = retired(caller, owner, name, mt, key, false);
+                if (r == null) throw e;
+                return r;
+            }
         }
 
         /** Super calls into a method with an override prologue must run its original body. */

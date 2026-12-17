@@ -41,10 +41,12 @@ public final class HotBrewAgent {
         if (Boolean.parseBoolean(System.getProperty("hotbrew.bootRuntime"))
                 || (args != null && args.contains("bootRuntime=true"))) {
             inst.appendToBootstrapClassLoaderSearch(new JarFile(runtimeJar()));
+            Class.forName("dev.hotbrew.agent.Main")
+                    .getMethod("start", String.class, Instrumentation.class, boolean.class)
+                    .invoke(null, args, inst, late);
+        } else {
+            Main.start(args, inst, late);
         }
-        Class.forName("dev.hotbrew.agent.Main")
-                .getMethod("start", String.class, Instrumentation.class, boolean.class)
-                .invoke(null, args, inst, late);
     }
 
     /** Copies the runtime package into its own jar so the boot loader serves exactly those classes. */

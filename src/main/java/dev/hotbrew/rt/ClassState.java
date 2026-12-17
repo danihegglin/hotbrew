@@ -20,6 +20,32 @@ public final class ClassState {
     /** Added method keys that live in the companion, mapped to true when the method is static. */
     public volatile Map<String, Boolean> companionMethods = Map.of();
     public volatile Class<?> companion;
+    /**
+     * Added methods a later version dropped, with the last companion that had them. Code of the old
+     * version can still be running (or about to return into) when the new one is installed.
+     */
+    public final Map<String, Class<?>> retiredMethods = new ConcurrentHashMap<>();
+    public final Map<String, Boolean> retiredStatic = new ConcurrentHashMap<>();
+
+    /** Installs a new companion version, keeping methods it dropped reachable for old code. */
+    public void install(Class<?> newCompanion, Map<String, Boolean> methods, Set<String> current) {
+        Class<?> old = companion;
+        if (old != null) {
+            for (Map.Entry<String, Boolean> e : companionMethods.entrySet()) {
+                if (!methods.containsKey(e.getKey())) {
+                    retiredMethods.put(e.getKey(), old);
+                    retiredStatic.put(e.getKey(), e.getValue());
+                }
+            }
+        }
+        for (String k : methods.keySet()) {
+            retiredMethods.remove(k);
+            retiredStatic.remove(k);
+        }
+        if (newCompanion != null) companion = newCompanion;
+        companionMethods = Map.copyOf(methods);
+        currentMethods = Set.copyOf(current);
+    }
     public volatile int version;
     /** Fields added after load, by key "name desc". Never removed so old code keeps working. */
     public final Map<String, FieldSlot> addedFields = new ConcurrentHashMap<>();
