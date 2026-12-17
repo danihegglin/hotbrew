@@ -132,7 +132,15 @@ public final class ReloadEngine {
         if (!loaded.isEmpty()) reload(loaded);
     }
 
-    synchronized Result reload(Collection<Path> files) {
+    Result reload(Collection<Path> files) {
+        return reload(files, Set.of());
+    }
+
+    /**
+     * @param created files that did not exist before: their classes are new to listeners even if
+     *                the application happened to load them before this batch was processed
+     */
+    synchronized Result reload(Collection<Path> files, Set<Path> created) {
         decideMode();
         long t0 = System.nanoTime();
         Map<Class<?>, byte[]> targets = new LinkedHashMap<>();
@@ -145,7 +153,10 @@ public final class ReloadEngine {
             if (bytes == null) continue;
             long h = crc(bytes);
             Long old = hashes.get(name);
-            if (old != null && old == h) continue;
+            if (old != null && old == h) {
+                if (created.contains(file)) fresh.add(name.replace('/', '.'));
+                continue;
+            }
             List<Class<?>> loaded = findLoaded(name);
             if (loaded.isEmpty()) {
                 fresh.add(name.replace('/', '.'));

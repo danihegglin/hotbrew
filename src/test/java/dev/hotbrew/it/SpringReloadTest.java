@@ -61,7 +61,11 @@ class SpringReloadTest {
     }
 
     private void compile() throws IOException {
-        List<String> args = new ArrayList<>(List.of("-d", classes.toString(), "-cp", cp + java.io.File.pathSeparator + classes,
+        compileTo(classes);
+    }
+
+    private void compileTo(Path out) throws IOException {
+        List<String> args = new ArrayList<>(List.of("-d", out.toString(), "-cp", cp + java.io.File.pathSeparator + classes,
                 "-parameters", "--release", "17"));
         try (var files = Files.list(src.resolve("demo"))) {
             files.forEach(f -> args.add(f.toString()));
@@ -305,5 +309,47 @@ class SpringReloadTest {
         awaitGet("Hi world", "/api/hey");
         awaitGet("404", "/api/hello");
         awaitGet("404", "/api/bye/you");
+    }
+
+    @Test
+    void beanWhoseNewDependencyArrivesInALaterBatchIsInjectedThen() throws Exception {
+        write("App", """
+                package demo;
+                @org.springframework.boot.autoconfigure.SpringBootApplication
+                public class App { public static void main(String[] a) { org.springframework.boot.SpringApplication.run(App.class, a); } }
+                """);
+        write("HelloController", """
+                package demo;
+                import org.springframework.web.bind.annotation.*;
+                @RestController
+                public class HelloController { @GetMapping("/hello") public String hello() { return "v1"; } }
+                """);
+        compile();
+        launch();
+        awaitLine("Started App");
+        assertEquals("v1", get("/hello"));
+
+        write("Clock", """
+                package demo;
+                @org.springframework.stereotype.Component
+                public class Clock { public String now() { return "noon"; } }
+                """);
+        write("HelloController", """
+                package demo;
+                import org.springframework.web.bind.annotation.*;
+                @RestController
+                public class HelloController {
+                    @org.springframework.beans.factory.annotation.Autowired private Clock clock;
+                    @GetMapping("/hello") public String hello() { return "v2 " + clock.now(); }
+                }
+                """);
+        // a slow compiler: the controller's class file lands well before the class it now depends on
+        Path staged = Files.createTempDirectory("hotbrew-staged");
+        compileTo(staged);
+        Files.copy(staged.resolve("demo/HelloController.class"), classes.resolve("demo/HelloController.class"),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        awaitLine("could not inject");
+        Files.copy(staged.resolve("demo/Clock.class"), classes.resolve("demo/Clock.class"));
+        awaitGet("v2 noon", "/hello");
     }
 }

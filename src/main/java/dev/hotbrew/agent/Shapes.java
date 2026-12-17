@@ -32,7 +32,10 @@ public final class Shapes {
         }
     }
 
-    /** Instance fields that reloads added to {@code c} (empty on enhanced JVMs, where they are real). */
+    /**
+     * Instance fields that reloads added to {@code c} (empty on enhanced JVMs, where they are real).
+     * The type is null while its class cannot be loaded yet.
+     */
     public static List<AddedField> addedFields(Class<?> c) {
         List<AddedField> out = new ArrayList<>();
         Analysis a = analysis(c);
@@ -46,7 +49,7 @@ public final class Shapes {
             try {
                 type = typeOf(f.desc, c.getClassLoader());
             } catch (ClassNotFoundException e) {
-                continue;
+                type = null; // its class file has not been written yet
             }
             List<String> anns = new ArrayList<>();
             Map<String, Object> values = new java.util.HashMap<>();

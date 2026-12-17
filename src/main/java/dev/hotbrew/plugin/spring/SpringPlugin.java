@@ -38,6 +38,13 @@ public final class SpringPlugin implements ReloadListener {
         }
     }
 
+    private final Set<Class<?>> retry = java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>());
+
+    private static String rootMessage(Throwable t) {
+        while (t.getCause() != null && t.getCause() != t) t = t.getCause();
+        return String.valueOf(t.getMessage() == null ? t : t.getMessage());
+    }
+
     private void refresh(Object ctx, Set<Class<?>> reloaded, List<String> newClasses) {
         ClassLoader cl = (ClassLoader) Reflect.call(ctx, "getClassLoader");
         if (cl == null) cl = ctx.getClass().getClassLoader();
@@ -48,7 +55,13 @@ public final class SpringPlugin implements ReloadListener {
         List<String> added = registerNewComponents(cl, bf, newClasses);
         Set<String> changed = new LinkedHashSet<>();
         Set<Class<?>> onReload = reloaded.isEmpty() ? Set.of() : Shapes.onReloadClasses();
-        if (!reloaded.isEmpty()) {
+        // beans whose injection failed earlier get another go: the class they were waiting for
+        // may have been compiled a moment later and arrived in this batch
+        Set<Class<?>> inject = new LinkedHashSet<>(reloaded);
+        synchronized (retry) {
+            inject.addAll(retry);
+        }
+        if (!inject.isEmpty()) {
             for (String name : (String[]) Reflect.call(bf, "getSingletonNames")) {
                 Object bean = Reflect.call(bf, "getSingleton", name);
                 if (bean == null) continue;
@@ -56,13 +69,24 @@ public final class SpringPlugin implements ReloadListener {
                 for (Class<?> k = userClass(target.getClass()); k != null && !onReload.isEmpty(); k = k.getSuperclass()) {
                     if (onReload.contains(k)) dev.hotbrew.agent.Resets.callOnReload(k, target, reloaded);
                 }
-                if (!reloaded.contains(userClass(target.getClass()))) continue;
-                Reflect.call(bf, "autowireBean", target); // picks up new or changed @Autowired / @Value members
-                injectAddedFields(bf, target);
-                changed.add(name);
+                Class<?> user = userClass(target.getClass());
+                if (!inject.contains(user)) continue;
+                try {
+                    Reflect.call(bf, "autowireBean", target); // picks up new or changed @Autowired / @Value members
+                    injectAddedFields(bf, target);
+                    synchronized (retry) {
+                        retry.remove(user);
+                    }
+                    changed.add(name);
+                } catch (RuntimeException e) {
+                    synchronized (retry) {
+                        retry.add(user);
+                    }
+                    System.err.println("[HotBrew] Spring: could not inject " + name + " yet, retrying on the next reload: " + rootMessage(e));
+                }
             }
         }
-        int mappings = refreshMappings(cl, bf, reloaded, changed, added);
+        int mappings = refreshMappings(cl, bf, inject, changed, added);
         if (!changed.isEmpty() || !added.isEmpty() || mappings > 0) {
             StringBuilder sb = new StringBuilder("[HotBrew] Spring: ");
             if (!changed.isEmpty()) sb.append("refreshed ").append(changed);
@@ -130,15 +154,27 @@ public final class SpringPlugin implements ReloadListener {
      * skips them; inject them here (by type, and @Value placeholders).
      */
     private static void injectAddedFields(Object bf, Object target) {
+        RuntimeException missing = null;
         for (Shapes.AddedField f : Shapes.addedFields(userClass(target.getClass()))) {
             try {
                 Object value;
                 if (anyOf(f.annotations(), INJECT)) {
-                    value = Reflect.call(bf, "getBean", f.type());
+                    // a dependency that is not there yet is retried by the caller on the next reload
+                    if (f.type() == null) {
+                        missing = new IllegalStateException("type of new field " + f.name() + " is not available");
+                        continue;
+                    }
+                    try {
+                        value = Reflect.call(bf, "getBean", f.type());
+                    } catch (RuntimeException e) {
+                        missing = e;
+                        continue;
+                    }
                 } else if (f.annotations().contains(VALUE)) {
                     Object expr = f.attribute(VALUE, "value");
                     Object resolved = Reflect.call(bf, "resolveEmbeddedValue", expr);
                     Object converter = Reflect.call(bf, "getTypeConverter");
+                    if (f.type() == null) continue;
                     value = Reflect.call(converter, "convertIfNecessary", resolved, boxed(f.type()));
                 } else {
                     continue;
@@ -148,6 +184,7 @@ public final class SpringPlugin implements ReloadListener {
                 System.err.println("[HotBrew] Spring: cannot inject new field " + f.name() + ": " + e);
             }
         }
+        if (missing != null) throw missing;
     }
 
     private static boolean anyOf(List<String> have, String[] want) {
