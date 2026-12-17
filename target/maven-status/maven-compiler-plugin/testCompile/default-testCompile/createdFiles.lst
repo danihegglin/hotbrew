@@ -1,3 +1,4 @@
 dev/hotbrew/it/Harness.class
-dev/hotbrew/it/Harness$1.class
 dev/hotbrew/it/ReloadTest.class
+dev/hotbrew/it/SpringReloadTest.class
+dev/hotbrew/it/Harness$1.class

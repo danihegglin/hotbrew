@@ -1,2 +1,3 @@
 /home/user/hotbrew/src/test/java/dev/hotbrew/it/Harness.java
 /home/user/hotbrew/src/test/java/dev/hotbrew/it/ReloadTest.java
+/home/user/hotbrew/src/test/java/dev/hotbrew/it/SpringReloadTest.java

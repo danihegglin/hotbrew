@@ -242,7 +242,8 @@ final class Structural {
     }
 
     private byte[] withStubs(Class<?> c, byte[] b) {
-        if (engine.config.objectStubs && !engine.isEnhanced() && engine.apps().isApp(c.getProtectionDomain())) {
+        if (engine.config.objectStubs && !engine.isEnhanced()
+                && engine.transformer.wasStubbed(c.getName().replace('.', '/'))) {
             byte[] s = ObjectStubs.add(b);
             if (s != null) return s;
         }

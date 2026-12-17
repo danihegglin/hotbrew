@@ -17,6 +17,8 @@
     <maven.compiler.release>17</maven.compiler.release>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <asm.version>9.9</asm.version>
+    <!-- extra JVM flags for the applications the integration tests start -->
+    <hotbrew.it.jvmArgs></hotbrew.it.jvmArgs>
   </properties>
 
   <dependencies>
@@ -24,6 +26,13 @@
       <groupId>org.ow2.asm</groupId>
       <artifactId>asm-tree</artifactId>
       <version>${asm.version}</version>
+    </dependency>
+    <dependency>
+      <!-- only for the Spring integration test, which runs a real Spring Boot app -->
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-web</artifactId>
+      <version>4.2.0</version>
+      <scope>test</scope>
     </dependency>
     <dependency>
       <groupId>org.junit.jupiter</groupId>
@@ -105,6 +114,23 @@
       </plugin>
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-dependency-plugin</artifactId>
+        <version>3.8.1</version>
+        <executions>
+          <execution>
+            <id>it-classpath</id>
+            <phase>pre-integration-test</phase>
+            <goals><goal>build-classpath</goal></goals>
+            <configuration>
+              <includeScope>test</includeScope>
+              <excludeArtifactIds>junit-jupiter,junit-jupiter-api,junit-jupiter-engine,junit-jupiter-params,asm,asm-tree</excludeArtifactIds>
+              <outputFile>${project.build.directory}/it-classpath.txt</outputFile>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-failsafe-plugin</artifactId>
         <version>3.5.2</version>
         <executions>
@@ -116,6 +142,8 @@
           <includes><include>**/*Test.java</include></includes>
           <systemPropertyVariables>
             <hotbrew.agent.jar>${project.build.directory}/${project.build.finalName}.jar</hotbrew.agent.jar>
+            <hotbrew.it.classpath>${project.build.directory}/it-classpath.txt</hotbrew.it.classpath>
+            <hotbrew.it.jvmArgs>${hotbrew.it.jvmArgs}</hotbrew.it.jvmArgs>
           </systemPropertyVariables>
         </configuration>
       </plugin>

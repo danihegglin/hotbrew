@@ -21,6 +21,10 @@ final class Transformer implements ClassFileTransformer {
     private final boolean stubs;
     volatile Set<Class<?>> captureSet;
     final Map<Class<?>, byte[]> captured = new ConcurrentHashMap<>();
+    /** Classes that got Object stubs when they loaded; only those keep them in later versions. */
+    private final Set<String> stubbed = ConcurrentHashMap.newKeySet();
+
+    boolean wasStubbed(String internalName) { return stubbed.contains(internalName); }
 
     Transformer(ReloadEngine engine, boolean stubs) {
         this.engine = engine;
@@ -36,7 +40,7 @@ final class Transformer implements ClassFileTransformer {
                     captured.put(redefining, bytes);
                 }
                 // keep the load-time stubs in every new version so the class shape stays the same
-                if (stubs && !engine.isEnhanced() && engine.apps().isApp(pd)) return ObjectStubs.add(bytes);
+                if (stubs && !engine.isEnhanced() && stubbed.contains(name)) return ObjectStubs.add(bytes);
                 return null;
             }
             if (name == null || loader == null || name.contains("$$HB$")) return null;
@@ -47,7 +51,10 @@ final class Transformer implements ClassFileTransformer {
             byte[] current = bytes;
             if (stubs) {
                 byte[] s = ObjectStubs.add(current);
-                if (s != null) out = current = s;
+                if (s != null) {
+                    out = current = s;
+                    stubbed.add(name);
+                }
             }
             if (Registry.anyStructural()) {
                 byte[] f = Rewriter.rewriteForeign(current, engine.context());

@@ -164,6 +164,7 @@ class ReloadTest {
 
     @Test
     void unsupportedChangeIsReportedAndAppKeepsRunning() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeFalse(Harness.enhanced(), "enhanced redefinition supports this change");
         boot(probe("public Object run() { return \"ok\"; }"));
         h.call();
         String msg = reload("package app; public class Probe extends java.util.ArrayList<String> { public Object run() { return \"x\"; } }");

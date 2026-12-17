@@ -86,8 +86,9 @@ final class Harness implements AutoCloseable {
         String agent = System.getProperty("hotbrew.agent.jar");
         if (agent == null) throw new IllegalStateException("hotbrew.agent.jar not set");
         String args = "dirs=" + classes + ",quietMillis=10" + (extraAgentArgs.length > 0 ? "," + String.join(",", extraAgentArgs) : "");
-        List<String> cmd = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
-                "-javaagent:" + agent + "=" + args, "-cp", classes.toString(), "app.Main"));
+        List<String> cmd = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString()));
+        cmd.addAll(jvmArgs());
+        cmd.addAll(List.of("-javaagent:" + agent + "=" + args, "-cp", classes.toString(), "app.Main"));
         ProcessBuilder pb = new ProcessBuilder(cmd);
         pb.environment().remove("JAVA_TOOL_OPTIONS");
         pb.environment().remove("_JAVA_OPTIONS");
@@ -114,6 +115,14 @@ final class Harness implements AutoCloseable {
         t.setDaemon(true);
         t.start();
     }
+
+    /** Extra JVM flags for the application, e.g. -XX:+AllowEnhancedClassRedefinition on JetBrains Runtime. */
+    static List<String> jvmArgs() {
+        String a = System.getProperty("hotbrew.it.jvmArgs", "").trim();
+        return a.isEmpty() ? List.of() : List.of(a.split("\\s+"));
+    }
+
+    static boolean enhanced() { return jvmArgs().contains("-XX:+AllowEnhancedClassRedefinition"); }
 
     String call() throws Exception {
         stdin.write("go\n");
