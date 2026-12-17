@@ -186,12 +186,15 @@ public class Bench {
         System.out.println("\nCall speed in reloaded code (best of 15 runs, 50M calls)");
         timeReload(app, src, out, List.of(0), i -> cls(i, "return 7;", ""), "7");
         double orig = loop(app);
-        timeReload(app, src, out, List.of(0), i -> cls(i, "return 8;",
-                "public long loop2(int n) { return 0; } int step2(int i) { return i ^ a ^ extraField; } int extraField = 0;")
+        timeReload(app, src, out, List.of(0), i -> cls(i, "return 8;", "int step2(int i) { return i ^ a; }")
                 .replace("s += step(i)", "s += step2(i)"), "8");
         double added = loop(app);
-        System.out.printf("  original method:          %.2f ns/call%n", orig);
-        System.out.printf("  method added by a reload: %.2f ns/call (reads a field added by the reload too)%n", added);
+        timeReload(app, src, out, List.of(0), i -> cls(i, "return 9;", "int step3(int i) { return i ^ extraField; } int extraField = 5;")
+                .replace("s += step(i)", "s += step3(i)"), "9");
+        double addedField = loop(app);
+        System.out.printf("  original method:                         %.2f ns/call%n", orig);
+        System.out.printf("  method added by a reload:                %.2f ns/call%n", added);
+        System.out.printf("  added method reading an added field:     %.2f ns/call%n", addedField);
         app.close();
     }
 

@@ -2,6 +2,7 @@ dev/hotbrew/rt/WeakIdentityMap.class
 dev/hotbrew/core/Rewriter$Output.class
 dev/hotbrew/agent/Transformer.class
 dev/hotbrew/core/ObjectStubs$Buf.class
+dev/hotbrew/rt/FieldSlot$Last.class
 dev/hotbrew/rt/HB$Site.class
 dev/hotbrew/core/Analysis.class
 dev/hotbrew/core/Rewriter$Mode.class

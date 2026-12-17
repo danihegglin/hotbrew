@@ -15,6 +15,14 @@ public final class FieldSlot {
     private volatile MethodHandle initializer;
     private static final Object NULL = new Object();
 
+    /** Last object read or written: hot loops over one object skip the map lookup. */
+    private static final class Last {
+        final java.lang.ref.WeakReference<Object> key;
+        final Object value;
+        Last(Object key, Object value) { this.key = new java.lang.ref.WeakReference<>(key); this.value = value; }
+    }
+    private volatile Last last;
+
     FieldSlot(String name, String desc, boolean isStatic) {
         this.name = name;
         this.desc = desc;
@@ -24,19 +32,31 @@ public final class FieldSlot {
 
     public Object get(Object instance) throws Throwable {
         if (instance == null) throw new NullPointerException("Cannot read field \"" + name + "\" because value is null");
+        Last l = last;
+        if (l != null && l.key.get() == instance) return l.value;
+        return slowGet(instance);
+    }
+
+    private synchronized Object slowGet(Object instance) throws Throwable {
         Object v = values.get(instance);
-        if (v == NULL) return null;
-        if (v != null) return v;
-        MethodHandle init = initializer;
-        if (init == null) return null;
-        v = init.invoke(instance);
-        values.put(instance, v == null ? NULL : v);
-        return v;
+        if (v == null) {
+            MethodHandle init = initializer;
+            if (init == null) return null;
+            v = init.invoke(instance);
+            if (v == null) v = NULL;
+            values.put(instance, v);
+        }
+        Object result = v == NULL ? null : v;
+        last = new Last(instance, result);
+        return result;
     }
 
     public void put(Object instance, Object value) {
         if (instance == null) throw new NullPointerException("Cannot assign field \"" + name + "\" because value is null");
-        values.put(instance, value == null ? NULL : value);
+        synchronized (this) {
+            values.put(instance, value == null ? NULL : value);
+            last = new Last(instance, value);
+        }
     }
 
     /** Sets the initializer run lazily for objects created before the field existed: (Owner)Object. */
