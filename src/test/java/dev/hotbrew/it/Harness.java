@@ -137,11 +137,20 @@ final class Harness implements AutoCloseable {
         stderr.clear();
         compile(sources);
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+        String result = null;
         while (System.nanoTime() < deadline) {
-            String line = stderr.poll(100, TimeUnit.MILLISECONDS);
-            if (line == null) continue;
-            if (line.contains("Reloaded") || line.contains("Cannot reload") || line.contains("ERROR")) return line;
+            // after the first report, wait until the agent has been quiet for a moment: a compile
+            // can land in more than one batch
+            String line = stderr.poll(result == null ? 100 : 400, TimeUnit.MILLISECONDS);
+            if (line == null) {
+                if (result != null) return result;
+                continue;
+            }
+            if (line.contains("Reloaded") || line.contains("Cannot reload") || line.contains("ERROR")) {
+                if (result == null || !result.contains("Cannot reload")) result = line;
+            }
         }
+        if (result != null) return result;
         throw new AssertionError("no reload reported\n" + drainErr());
     }
 

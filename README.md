@@ -46,7 +46,7 @@ changed class in a single atomic redefinition.
 | --- | --- | --- |
 | Method bodies, lambdas, constants | yes | yes |
 | Add, remove methods (static, instance, private) | yes | yes |
-| Add fields, with their initializers (also on objects that already exist) | yes | yes (existing objects get default values) |
+| Add fields, with their initializers (also on objects that already exist) | yes | yes (existing objects and added static fields start at default values) |
 | Add `toString` / `equals` / `hashCode` | yes | yes |
 | Add an override that callers compiled earlier still reach | yes | yes |
 | Add default methods to interfaces | yes | yes |
