@@ -19,6 +19,7 @@ public final class Main {
 
     public static void start(String args, Instrumentation inst, boolean late) throws Exception {
         long t0 = System.nanoTime();
+        long startMillis = System.currentTimeMillis();
         Config cfg = Config.parse(args);
         Log.verbose = cfg.verbose;
         // Only things needed while classes load happen here; everything else runs in the background
@@ -51,6 +52,11 @@ public final class Main {
                     for (Path p : queued) w.addRoot(p);
                     if (!cfg.dirs.isEmpty()) Log.info("Watching " + cfg.dirs);
                     else Log.debug("No class directories on the class path; waiting for web applications");
+                    if (!late) {
+                        // file timestamps can be coarse: allow a second of slack, unchanged files are skipped by hash
+                        Set<Path> missed = w.modifiedSince(startMillis - 1000);
+                        if (!missed.isEmpty()) e.catchUp(missed);
+                    }
                     w.run();
                 } catch (Throwable ex) {
                     Log.error("cannot watch " + cfg.dirs, ex);

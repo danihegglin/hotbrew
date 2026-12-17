@@ -41,7 +41,29 @@ final class Watcher implements Runnable {
         }, "hotbrew-watcher-close"));
         this.quietMillis = quietMillis;
         this.sink = sink;
-        for (Path r : roots) registerTree(r, null);
+        for (Path r : roots) registerTree(r, initial);
+    }
+
+    /** Class files present when watching began; handed out once, for {@link #modifiedSince}. */
+    private Set<Path> initial = new LinkedHashSet<>();
+
+    /**
+     * Class files written after the given time but before the watch was in place. The watcher
+     * starts in the background, so a compile right after launch would otherwise go unnoticed.
+     */
+    Set<Path> modifiedSince(long millis) {
+        Set<Path> all = initial;
+        initial = null;
+        Set<Path> out = new LinkedHashSet<>();
+        if (all == null) return out;
+        for (Path p : all) {
+            try {
+                if (Files.getLastModifiedTime(p).toMillis() >= millis) out.add(p);
+            } catch (IOException e) {
+                // gone again
+            }
+        }
+        return out;
     }
 
     /**

@@ -122,6 +122,16 @@ public final class ReloadEngine {
     /** Result of one batch, for logging and tests. */
     public record Result(int reloaded, int added, List<String> failed, double millis, boolean structural) {}
 
+    /** Applies class files that changed before the watcher was up. Only classes that are already loaded matter. */
+    void catchUp(Collection<Path> files) {
+        List<Path> loaded = new ArrayList<>();
+        for (Path f : files) {
+            String name = apps.classNameOf(f);
+            if (name != null && loaders.containsKey(name)) loaded.add(f);
+        }
+        if (!loaded.isEmpty()) reload(loaded);
+    }
+
     synchronized Result reload(Collection<Path> files) {
         decideMode();
         long t0 = System.nanoTime();
