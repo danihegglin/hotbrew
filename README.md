@@ -4,7 +4,7 @@ Open source hot reloading for the JVM. Edit code, compile, and the running appli
 the change in a few milliseconds, without a restart, including changes the JVM normally refuses:
 new methods, new fields, new lambdas, new endpoints, new injected dependencies.
 
-HotBrew is a single Java agent (about 250 KB, no dependencies beyond a shaded ASM). It works on
+HotBrew is a single Java agent (about 300 KB, no dependencies beyond a shaded ASM). It works on
 any JDK 17+ and switches to native redefinition when it runs on JetBrains Runtime.
 
 ```
