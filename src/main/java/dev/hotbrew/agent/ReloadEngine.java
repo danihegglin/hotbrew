@@ -71,6 +71,9 @@ public final class ReloadEngine {
 
     Context context() { return structural().context; }
 
+    /** The structural engine, or null when no reload changed a class's shape yet. */
+    Structural structuralIfStarted() { return structural; }
+
     Structural structural() {
         Structural s = structural;
         if (s == null) {

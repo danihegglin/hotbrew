@@ -43,6 +43,8 @@ final class Structural {
     private final Map<String, Set<String>> prologues = new ConcurrentHashMap<>();
     private final Map<String, Map<String, Boolean>> pendingCompanionMethods = new HashMap<>();
     final Context context = new StructuralContext();
+    /** The newest version of each structurally reloaded class, as compiled. */
+    private final Map<Class<?>, ClassNode> latest = new ConcurrentHashMap<>();
 
     Structural(ReloadEngine engine) {
         this.engine = engine;
@@ -152,6 +154,7 @@ final class Structural {
         Registry.invalidate();
 
         Set<Class<?>> done = engine.redefineRaw(hosts, failed);
+        for (Class<?> c : done) latest.put(c, analyses.get(c).next);
 
         for (Class<?> c : done) {
             Rewriter.Output o = outputs.get(c);
@@ -187,6 +190,21 @@ final class Structural {
         }
         analyses.put(c, a);
         nextBytes.put(c, bytes);
+    }
+
+    /**
+     * How the newest version of a class differs from what the JVM loaded, for plugins that expose
+     * added members to frameworks. Null when the class never changed shape.
+     */
+    Analysis shape(Class<?> c) {
+        ClassNode orig = originals.get(c);
+        ClassNode next = latest.get(c);
+        return orig == null || next == null ? null : Analysis.of(orig, next);
+    }
+
+    /** Defines a class in the package and loader of {@code host}. */
+    Class<?> defineNextTo(Class<?> host, byte[] bytes) throws IllegalAccessException {
+        return defineCompanion(host, bytes);
     }
 
     private ClassState state(Class<?> c, ClassNode orig) {
