@@ -152,7 +152,10 @@ class TomcatReloadTest {
         servlet("PriceServlet", "/price", "\"price:\" + withTax(10)", "private int tax = 2; private int withTax(int p) { return p + tax; }");
         compile(webSrc, webClasses, cp + File.pathSeparator + webClasses);
         awaitLine("Reloaded");
-        assertEquals("price:12", get("/price"), logText());
+        // The servlet instance already exists. HotBrew's own field support runs the new field's
+        // initializer for it; natively added fields (enhanced redefinition) start at their default.
+        String price = Harness.enhanced() ? "price:10" : "price:12";
+        assertEquals(price, get("/price"), logText());
 
         // a new servlet, and a changed URL pattern on the existing one
         servlet("StockServlet", "/stock", "\"stock:\" + 5", "");
@@ -161,7 +164,7 @@ class TomcatReloadTest {
         awaitLine("Tomcat: ");
         Thread.sleep(500);
         assertEquals("stock:5", get("/stock"), logText());
-        assertEquals("price:12", get("/prices"), logText());
+        assertEquals(price, get("/prices"), logText());
         assertEquals("404", get("/price"), logText());
     }
 }
