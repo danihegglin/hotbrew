@@ -76,6 +76,17 @@ class SpringReloadTest {
         return r.statusCode() == 200 ? r.body() : String.valueOf(r.statusCode());
     }
 
+    /** The compiler writes class files one by one, so a change set can arrive as more than one reload batch: poll until it has converged. */
+    private void awaitGet(String expected, String path) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+        String got = get(path);
+        while (!expected.equals(got) && System.nanoTime() < deadline) {
+            Thread.sleep(50);
+            got = get(path);
+        }
+        assertEquals(expected, got, logText());
+    }
+
     private void awaitLine(String fragment) throws Exception {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
         while (System.nanoTime() < deadline) {
@@ -264,7 +275,7 @@ class SpringReloadTest {
                 """);
         compile();
         awaitLine("Spring: refreshed");
-        assertEquals("Hi world #1", get("/api/hello"), String.join("\n", all));
+        awaitGet("Hi world #1", "/api/hello");
         assertEquals("Bye you true #2", get("/api/bye/you"));
 
         // brand-new controller, and a changed mapping
@@ -286,8 +297,8 @@ class SpringReloadTest {
                 """);
         compile();
         awaitLine("Spring: refreshed");
-        assertEquals("noon", get("/time"), String.join("\n", all));
-        assertEquals("Hi world", get("/api/hey"));
+        awaitGet("noon", "/time");
+        awaitGet("Hi world", "/api/hey");
         assertEquals("404", get("/api/hello"));
         assertEquals("404", get("/api/bye/you"));
     }
