@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<testsuite xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://maven.apache.org/surefire/maven-failsafe-plugin/xsd/failsafe-test-report.xsd" version="3.0.2" name="dev.hotbrew.it.ReloadTest" time="3.331" tests="10" errors="0" skipped="0" failures="0">
+<testsuite xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://maven.apache.org/surefire/maven-failsafe-plugin/xsd/failsafe-test-report.xsd" version="3.0.2" name="dev.hotbrew.it.ReloadTest" time="3.732" tests="12" errors="0" skipped="0" failures="0">
   <properties>
     <property name="java.specification.version" value="21"/>
     <property name="sun.jnu.encoding" value="ANSI_X3.4-1968"/>
@@ -14,7 +14,7 @@
     <property name="sun.java.launcher" value="SUN_STANDARD"/>
     <property name="user.country" value="US"/>
     <property name="sun.boot.library.path" value="/usr/lib/jvm/java-21-openjdk-amd64/lib"/>
-    <property name="sun.java.command" value="/home/user/hotbrew/target/surefire/surefirebooter-20261217103129132_3.jar /home/user/hotbrew/target/surefire 2026-12-17T10-31-29_084-jvmRun1 surefire-20261217103129132_1tmp surefire_0-20261217103129132_2tmp"/>
+    <property name="sun.java.command" value="/home/user/hotbrew/target/surefire/surefirebooter-20261217103332509_3.jar /home/user/hotbrew/target/surefire 2026-12-17T10-33-32_452-jvmRun1 surefire-20261217103332509_1tmp surefire_0-20261217103332509_2tmp"/>
     <property name="http.nonProxyHosts" value="localhost|127.0.0.1|::1|127.*|0.*|::|169.254.*|api.anthropic.com|api-staging.anthropic.com|api-pr-preview.anthropic.com|mcp-proxy.anthropic.com|mcp-proxy-staging.anthropic.com|registry.npmjs.org|jsr.io|npm.jsr.io|pypi.org|files.pythonhosted.org|index.crates.io|proxy.golang.org|host.docker.internal|10.*|172.16.*|172.17.*|172.18.*|172.19.*|172.20.*|172.21.*|172.22.*|172.23.*|172.24.*|172.25.*|172.26.*|172.27.*|172.28.*|172.29.*|172.30.*|172.31.*|192.168.*|100.64.0.0/10|*.svc.cluster.local|*.svc.cluster.local"/>
     <property name="jdk.debug" value="release"/>
     <property name="surefire.test.class.path" value="/home/user/hotbrew/target/test-classes:/home/user/hotbrew/target/hotbrew-agent-0.1.0-SNAPSHOT.jar:/root/.m2/repository/org/ow2/asm/asm-tree/9.9/asm-tree-9.9.jar:/root/.m2/repository/org/ow2/asm/asm/9.9/asm-9.9.jar:/root/.m2/repository/org/junit/jupiter/junit-jupiter/5.11.3/junit-jupiter-5.11.3.jar:/root/.m2/repository/org/junit/jupiter/junit-jupiter-api/5.11.3/junit-jupiter-api-5.11.3.jar:/root/.m2/repository/org/opentest4j/opentest4j/1.3.0/opentest4j-1.3.0.jar:/root/.m2/repository/org/junit/platform/junit-platform-commons/1.11.3/junit-platform-commons-1.11.3.jar:/root/.m2/repository/org/apiguardian/apiguardian-api/1.1.2/apiguardian-api-1.1.2.jar:/root/.m2/repository/org/junit/jupiter/junit-jupiter-params/5.11.3/junit-jupiter-params-5.11.3.jar:/root/.m2/repository/org/junit/jupiter/junit-jupiter-engine/5.11.3/junit-jupiter-engine-5.11.3.jar:/root/.m2/repository/org/junit/platform/junit-platform-engine/1.11.3/junit-platform-engine-1.11.3.jar:"/>
@@ -33,7 +33,7 @@
     <property name="java.vm.specification.vendor" value="Oracle Corporation"/>
     <property name="java.specification.name" value="Java Platform API Specification"/>
     <property name="jdk.http.auth.proxying.disabledSchemes" value=""/>
-    <property name="surefire.real.class.path" value="/home/user/hotbrew/target/surefire/surefirebooter-20261217103129132_3.jar"/>
+    <property name="surefire.real.class.path" value="/home/user/hotbrew/target/surefire/surefirebooter-20261217103332509_3.jar"/>
     <property name="javax.net.ssl.trustStore" value="/etc/ssl/certs/java/cacerts"/>
     <property name="hotbrew.agent.jar" value="/home/user/hotbrew/target/hotbrew-agent-0.1.0-SNAPSHOT.jar"/>
     <property name="sun.management.compiler" value="HotSpot 64-Bit Tiered Compilers"/>
@@ -62,14 +62,16 @@
     <property name="sun.io.unicode.encoding" value="UnicodeLittle"/>
     <property name="java.class.version" value="65.0"/>
   </properties>
-  <testcase name="addInstanceAndStaticMethods" classname="dev.hotbrew.it.ReloadTest" time="0.624"/>
-  <testcase name="addLambdasAndMethodRefs" classname="dev.hotbrew.it.ReloadTest" time="0.329"/>
-  <testcase name="methodBody" classname="dev.hotbrew.it.ReloadTest" time="0.243"/>
-  <testcase name="addFields" classname="dev.hotbrew.it.ReloadTest" time="0.315"/>
-  <testcase name="virtualDispatchToAddedOverrides" classname="dev.hotbrew.it.ReloadTest" time="0.283"/>
-  <testcase name="interfaceDefaultMethodAdded" classname="dev.hotbrew.it.ReloadTest" time="0.295"/>
-  <testcase name="addToStringAndRemoveIt" classname="dev.hotbrew.it.ReloadTest" time="0.254"/>
-  <testcase name="manyVersionsInARow" classname="dev.hotbrew.it.ReloadTest" time="0.428"/>
-  <testcase name="newClassUsesNewMembers" classname="dev.hotbrew.it.ReloadTest" time="0.287"/>
-  <testcase name="unsupportedChangeIsReportedAndAppKeepsRunning" classname="dev.hotbrew.it.ReloadTest" time="0.243"/>
+  <testcase name="addedOverrideReachesCallersThatWereNotRecompiled" classname="dev.hotbrew.it.ReloadTest" time="0.678"/>
+  <testcase name="addInstanceAndStaticMethods" classname="dev.hotbrew.it.ReloadTest" time="0.31"/>
+  <testcase name="addLambdasAndMethodRefs" classname="dev.hotbrew.it.ReloadTest" time="0.327"/>
+  <testcase name="methodBody" classname="dev.hotbrew.it.ReloadTest" time="0.227"/>
+  <testcase name="addFields" classname="dev.hotbrew.it.ReloadTest" time="0.283"/>
+  <testcase name="virtualDispatchToAddedOverrides" classname="dev.hotbrew.it.ReloadTest" time="0.279"/>
+  <testcase name="interfaceDefaultMethodAdded" classname="dev.hotbrew.it.ReloadTest" time="0.255"/>
+  <testcase name="anonymousAndNestedClassesAdded" classname="dev.hotbrew.it.ReloadTest" time="0.254"/>
+  <testcase name="addToStringAndRemoveIt" classname="dev.hotbrew.it.ReloadTest" time="0.264"/>
+  <testcase name="manyVersionsInARow" classname="dev.hotbrew.it.ReloadTest" time="0.376"/>
+  <testcase name="newClassUsesNewMembers" classname="dev.hotbrew.it.ReloadTest" time="0.227"/>
+  <testcase name="unsupportedChangeIsReportedAndAppKeepsRunning" classname="dev.hotbrew.it.ReloadTest" time="0.225"/>
 </testsuite>

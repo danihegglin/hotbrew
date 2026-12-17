@@ -28,4 +28,5 @@ dev/hotbrew/core/ObjectStubs.class
 dev/hotbrew/agent/Watcher.class
 dev/hotbrew/rt/Registry.class
 dev/hotbrew/core/Rewriter.class
+dev/hotbrew/rt/HB$OverrideSite.class
 dev/hotbrew/agent/ReloadEngine$EngineContext.class

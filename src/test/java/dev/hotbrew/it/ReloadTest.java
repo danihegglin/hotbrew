@@ -170,4 +170,44 @@ class ReloadTest {
         assertTrue(msg.contains("Cannot reload"), msg);
         assertEquals("ok", h.call());
     }
+
+    @Test
+    void addedOverrideReachesCallersThatWereNotRecompiled() throws Exception {
+        String animal = "package app; public class Animal { public String name() { return \"animal\"; } }";
+        String speaker = "package app; public class Speaker { static String speak(Animal a) { return a.name(); } }";
+        boot(probe("public Object run() { return Speaker.speak(new Dog()) + \",\" + Speaker.speak(new Animal()); }"),
+                "app.Animal", animal, "app.Speaker", speaker, "app.Dog", "package app; public class Dog extends Animal { }");
+        assertEquals("animal,animal", h.call());
+        Map<String, String> s = src("app.Dog",
+                "package app; public class Dog extends Animal { public String name() { return \"dog:\" + super.name(); } }");
+        h.update(s);
+        assertEquals("dog:animal,animal", h.call(), h.drainErr());
+        // and removing it again
+        h.update(src("app.Dog", "package app; public class Dog extends Animal { }"));
+        assertEquals("animal,animal", h.call(), h.drainErr());
+    }
+
+    @Test
+    void anonymousAndNestedClassesAdded() throws Exception {
+        boot(probe("""
+                private final List<String> items = new ArrayList<>(List.of("b", "a"));
+                public Object run() { return items; }
+                static class Existing { }
+                """));
+        assertEquals("[b, a]", h.call());
+        reload(probe("""
+                private final List<String> items = new ArrayList<>(List.of("b", "a"));
+                public Object run() {
+                    List<String> copy = new ArrayList<>(items);
+                    copy.sort(new Comparator<String>() {
+                        public int compare(String x, String y) { return x.compareTo(y) * order(); }
+                    });
+                    return copy + "/" + new Counter().next() + new Counter().next();
+                }
+                private int order() { return 1; }
+                static class Existing { }
+                private static class Counter { private int n = 41; int next() { return ++n; } }
+                """));
+        assertEquals("[a, b]/4242", h.call(), h.drainErr());
+    }
 }

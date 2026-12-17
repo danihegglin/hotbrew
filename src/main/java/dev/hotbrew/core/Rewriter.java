@@ -34,6 +34,8 @@ public final class Rewriter implements Opcodes {
     private Rewriter() {}
 
     static final Handle BSM = new Handle(H_INVOKESTATIC, "dev/hotbrew/rt/HB", "bsm", HB.BSM_DESC, false);
+    static final Handle OVERRIDE_BSM = new Handle(H_INVOKESTATIC, "dev/hotbrew/rt/HB", "overrideBsm", HB.OVERRIDE_DESC, false);
+    static final String PROLOGUE = "hb$override";
     public static final String CLINIT = "__hb_clinit";
 
     enum Mode { HOST, COMPANION, CLINIT, FOREIGN }
@@ -146,6 +148,7 @@ public final class Rewriter implements Opcodes {
 
         Map<String, MethodNode> nextMethods = new HashMap<>();
         for (MethodNode m : next.methods) nextMethods.put(Keys.of(m), m);
+        Set<String> prologues = job.ctx.prologueKeys(next.name);
         for (MethodNode o : orig.methods) {
             String key = Keys.of(o);
             MethodNode n = nextMethods.get(key);
@@ -153,13 +156,62 @@ public final class Rewriter implements Opcodes {
             if (n != null && Analysis.isStatic(n.access) == Analysis.isStatic(o.access)
                     && (n.access & ACC_ABSTRACT) == (o.access & ACC_ABSTRACT)) {
                 n.access = o.access;
-                if (!oAbstract && (o.access & ACC_NATIVE) == 0) rewriteBody(n, Mode.HOST, job);
+                if (!oAbstract && (o.access & ACC_NATIVE) == 0) {
+                    rewriteBody(n, Mode.HOST, job);
+                    if (prologues.contains(key)) addPrologue(n, out.name);
+                }
                 out.methods.add(n);
             } else {
                 out.methods.add(stub(o, out.name, orig.superName, isInterface));
             }
         }
         return write(out);
+    }
+
+    /**
+     * Inserts, at the start of an instance method, a check that sends calls on receivers whose class
+     * overrides the method through a companion to that override.
+     */
+    static void addPrologue(MethodNode m, String owner) {
+        AbstractInsnNode first = skipMeta(m.instructions.getFirst());
+        if (first instanceof VarInsnNode && first.getNext() instanceof InvokeDynamicInsnNode d && d.name.equals(PROLOGUE)) {
+            return; // already there
+        }
+        InsnList il = new InsnList();
+        org.objectweb.asm.tree.LabelNode cont = new org.objectweb.asm.tree.LabelNode();
+        il.add(new VarInsnNode(ALOAD, 0));
+        il.add(new InvokeDynamicInsnNode(PROLOGUE, "(L" + owner + ";)Ljava/lang/invoke/MethodHandle;", OVERRIDE_BSM,
+                Type.getObjectType(owner), m.name, m.desc));
+        il.add(new InsnNode(DUP));
+        il.add(new org.objectweb.asm.tree.JumpInsnNode(IFNULL, cont));
+        il.add(new VarInsnNode(ALOAD, 0));
+        int slot = 1;
+        java.util.List<Object> locals = new java.util.ArrayList<>();
+        locals.add(owner);
+        for (Type t : Type.getArgumentTypes(m.desc)) {
+            il.add(new VarInsnNode(t.getOpcode(ILOAD), slot));
+            slot += t.getSize();
+            locals.add(frameType(t));
+        }
+        il.add(new MethodInsnNode(INVOKEVIRTUAL, "java/lang/invoke/MethodHandle", "invokeExact",
+                "(L" + owner + ";" + m.desc.substring(1), false));
+        il.add(new InsnNode(Type.getReturnType(m.desc).getOpcode(IRETURN)));
+        il.add(cont);
+        il.add(new org.objectweb.asm.tree.FrameNode(F_FULL, locals.size(), locals.toArray(), 1,
+                new Object[] {"java/lang/invoke/MethodHandle"}));
+        il.add(new InsnNode(POP));
+        m.instructions.insert(il);
+    }
+
+    private static Object frameType(Type t) {
+        switch (t.getSort()) {
+            case Type.BOOLEAN: case Type.BYTE: case Type.CHAR: case Type.SHORT: case Type.INT: return INTEGER;
+            case Type.LONG: return LONG;
+            case Type.DOUBLE: return DOUBLE;
+            case Type.FLOAT: return FLOAT;
+            case Type.ARRAY: return t.getDescriptor();
+            default: return t.getInternalName();
+        }
     }
 
     private static MethodNode stub(MethodNode o, String owner, String superName, boolean isInterface) {

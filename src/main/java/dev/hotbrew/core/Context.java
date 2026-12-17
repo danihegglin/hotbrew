@@ -19,6 +19,9 @@ public interface Context {
     /** Nest members the JVM knows for a structurally changed class (as first loaded). */
     Set<String> originalNestMembers(String internalName);
 
+    /** Method keys of this class that need an override prologue (a reloaded subclass overrides them). */
+    Set<String> prologueKeys(String internalName);
+
     /** Companion class holding method {@code key} added to {@code owner}, or null. */
     String companionOf(String owner, String key);
 }

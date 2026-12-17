@@ -33,6 +33,103 @@ public final class HB {
 
     private static final int MAX_POLYMORPHISM = 8;
 
+    public static final String OVERRIDE_DESC = "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;"
+            + "Ljava/lang/invoke/MethodType;Ljava/lang/Class;Ljava/lang/String;Ljava/lang/String;)"
+            + "Ljava/lang/invoke/CallSite;";
+
+    /** Set right before a super call into a method that has an override prologue. */
+    private static final ThreadLocal<boolean[]> BYPASS = ThreadLocal.withInitial(() -> new boolean[1]);
+
+    static void setBypass() { BYPASS.get()[0] = true; }
+
+    static boolean consumeBypass() {
+        boolean[] b = BYPASS.get();
+        boolean v = b[0];
+        b[0] = false;
+        return v;
+    }
+
+    /**
+     * Bootstrap for the prologue placed in a method that a reloaded subclass now overrides through
+     * its companion. Type (Host)MethodHandle: returns the override for the receiver, or null to run
+     * the original body. Code that wasn't recompiled still calls the superclass method directly, so
+     * this is how it reaches the new override.
+     */
+    public static CallSite overrideBsm(Lookup caller, String indyName, MethodType type, Class<?> host,
+                                       String member, String desc) {
+        return new OverrideSite(caller, type, host, member, desc);
+    }
+
+    static final class OverrideSite extends MutableCallSite {
+        final Lookup caller;
+        final Class<?> host;
+        final String key;
+        final String member;
+        final String desc;
+        final MethodHandle base;
+        final MethodHandle fastNull;
+        private SwitchPoint sp;
+        private MethodHandle chain;
+        private int depth;
+
+        OverrideSite(Lookup caller, MethodType type, Class<?> host, String member, String desc) {
+            super(type);
+            this.caller = caller;
+            this.host = host;
+            this.member = member;
+            this.desc = desc;
+            this.key = member + " " + desc;
+            this.base = RELINK_OVERRIDE.bindTo(this).asType(type);
+            this.fastNull = MethodHandles.dropArguments(MethodHandles.constant(MethodHandle.class, null), 0, type.parameterType(0));
+            setTarget(withFastPath(base));
+        }
+
+        private MethodHandle withFastPath(MethodHandle slow) {
+            MethodHandle test = CLASS_IS.bindTo(host).asType(MethodType.methodType(boolean.class, type().parameterType(0)));
+            return MethodHandles.guardWithTest(test, fastNull, slow);
+        }
+
+        synchronized MethodHandle relink(Object receiver) throws ReflectiveOperationException {
+            SwitchPoint current = Registry.switchPoint();
+            Class<?> rc = receiver.getClass();
+            MethodHandle found = find(rc);
+            MethodHandle result = MethodHandles.constant(MethodHandle.class, found);
+            result = MethodHandles.guardWithTest(CONSUME_BYPASS, MethodHandles.constant(MethodHandle.class, null), result);
+            result = MethodHandles.dropArguments(result, 0, type().parameterType(0));
+            if (sp != current) {
+                sp = current;
+                chain = base;
+                depth = 0;
+            }
+            if (depth < MAX_POLYMORPHISM) {
+                depth++;
+                MethodHandle test = CLASS_IS.bindTo(rc).asType(MethodType.methodType(boolean.class, type().parameterType(0)));
+                chain = MethodHandles.guardWithTest(test, result, chain);
+                setTarget(withFastPath(current.guardWithTest(chain, base)));
+            }
+            return consumeBypass() ? null : found;
+        }
+
+        private MethodHandle find(Class<?> rc) throws ReflectiveOperationException {
+            MethodType mt = MethodType.fromMethodDescriptorString(desc, host.getClassLoader());
+            for (Class<?> x = rc; x != null && x != host; x = x.getSuperclass()) {
+                ClassState st = Registry.get(x);
+                if (st != null) {
+                    if (Boolean.FALSE.equals(st.companionMethods.get(key))) {
+                        Class<?> k = st.companion;
+                        MethodHandle h = Resolver.lookupIn(k, caller).findStatic(k, member, mt.insertParameterTypes(0, x));
+                        return h.asType(mt.insertParameterTypes(0, host));
+                    }
+                    Integer acc = st.originalMethods.get(key);
+                    if (acc != null && !Modifier.isStatic(acc)) return null; // a real override handles it
+                } else if (Resolver.declaresConcrete(x, member, mt)) {
+                    return null;
+                }
+            }
+            return null;
+        }
+    }
+
     public static CallSite bsm(Lookup caller, String indyName, MethodType type, int kind,
                                Class<?> owner, String member, String desc, Class<?> host) {
         return new Site(caller, type, kind, owner, member, desc, host);
@@ -93,10 +190,13 @@ public final class HB {
 
     static boolean classIs(Class<?> c, Object o) { return o.getClass() == c; }
 
-    private static final MethodHandle RELINK, CLASS_IS;
+    private static final MethodHandle RELINK, CLASS_IS, RELINK_OVERRIDE, CONSUME_BYPASS, SET_BYPASS;
     static {
         try {
             Lookup l = MethodHandles.lookup();
+            RELINK_OVERRIDE = l.findVirtual(OverrideSite.class, "relink", MethodType.methodType(MethodHandle.class, Object.class));
+            CONSUME_BYPASS = l.findStatic(HB.class, "consumeBypass", MethodType.methodType(boolean.class));
+            SET_BYPASS = l.findStatic(HB.class, "setBypass", MethodType.methodType(void.class));
             RELINK = l.findVirtual(Site.class, "relink", MethodType.methodType(Object.class, Object[].class));
             CLASS_IS = l.findStatic(HB.class, "classIs", MethodType.methodType(boolean.class, Class.class, Object.class));
         } catch (ReflectiveOperationException e) {
@@ -270,7 +370,7 @@ public final class HB {
                     if (Boolean.FALSE.equals(st.companionMethods.get(key))) return companion(caller, st, name, mt, false);
                     Integer acc = st.originalMethods.get(key);
                     if (acc != null && !Modifier.isAbstract(acc) && st.currentMethods.contains(key)) {
-                        return hl.findSpecial(x, name, mt, host);
+                        return bypassing(x, key, hl.findSpecial(x, name, mt, host));
                     }
                 } else if (declaresConcrete(x, name, mt)) {
                     return hl.findSpecial(x, name, mt, host);
@@ -279,7 +379,13 @@ public final class HB {
             return hl.findSpecial(owner, name, mt, host);
         }
 
-        private static boolean declaresConcrete(Class<?> x, String name, MethodType mt) {
+        /** Super calls into a method with an override prologue must run its original body. */
+        private static MethodHandle bypassing(Class<?> x, String key, MethodHandle target) {
+            if (!Registry.PROLOGUED.contains(x.getName().replace('.', '/') + "." + key)) return target;
+            return MethodHandles.foldArguments(target, SET_BYPASS);
+        }
+
+        static boolean declaresConcrete(Class<?> x, String name, MethodType mt) {
             try {
                 Method m = x.getDeclaredMethod(name, mt.parameterArray());
                 int mod = m.getModifiers();

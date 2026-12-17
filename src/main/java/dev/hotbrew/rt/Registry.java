@@ -17,6 +17,9 @@ public final class Registry {
     /** Internal names of classes whose shape changed; their private members need indirect access. */
     public static final Set<String> STRUCTURAL = ConcurrentHashMap.newKeySet();
 
+    /** "internal/Name.key" of methods that got an override prologue. */
+    public static final Set<String> PROLOGUED = ConcurrentHashMap.newKeySet();
+
     private static volatile SwitchPoint switchPoint = new SwitchPoint();
 
     public static ClassState get(Class<?> c) { return STATES.get(c); }

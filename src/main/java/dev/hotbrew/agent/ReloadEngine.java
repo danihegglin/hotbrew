@@ -51,6 +51,7 @@ public final class ReloadEngine {
     private final Map<Class<?>, ClassNode> originals = new ConcurrentHashMap<>();
     private final Map<String, ClassState> statesByName = new ConcurrentHashMap<>();
     private final Map<String, String> pendingCompanions = new HashMap<>();
+    private final Map<String, Set<String>> prologues = new ConcurrentHashMap<>();
     private final Map<String, Map<String, Boolean>> pendingCompanionMethods = new HashMap<>();
     final List<ReloadListener> listeners = new CopyOnWriteArrayList<>();
     private final Context context = new EngineContext();
@@ -210,28 +211,15 @@ public final class ReloadEngine {
         Map<Class<?>, Analysis> analyses = new LinkedHashMap<>();
         Map<Class<?>, byte[]> nextBytes = new LinkedHashMap<>();
         for (Map.Entry<Class<?>, byte[]> e : targets.entrySet()) {
-            Class<?> c = e.getKey();
-            ClassNode orig = originals.get(c);
-            if (orig == null) {
-                failed.add(c.getName());
-                continue;
+            analyze(e.getKey(), withStubs(e.getKey(), e.getValue()), analyses, nextBytes, failed);
+        }
+        Set<Class<?>> extra = planPrologues(analyses);
+        extra.removeAll(analyses.keySet());
+        if (!extra.isEmpty()) {
+            captureOriginals(extra);
+            for (Map.Entry<Class<?>, byte[]> e : capture(extra).entrySet()) {
+                analyze(e.getKey(), e.getValue(), analyses, nextBytes, failed);
             }
-            byte[] bytes = e.getValue();
-            if (config.objectStubs && apps.isApp(c.getProtectionDomain())) {
-                byte[] s = ObjectStubs.add(bytes);
-                if (s != null) bytes = s;
-            }
-            ClassNode next = new ClassNode();
-            new ClassReader(bytes).accept(next, 0);
-            Analysis a = Analysis.of(orig, next);
-            if (!a.problems.isEmpty()) {
-                failed.add(c.getName());
-                Log.info("Cannot reload " + c.getName() + " on this JVM: " + String.join("; ", a.problems)
-                        + ". Run on JetBrains Runtime with -XX:+AllowEnhancedClassRedefinition for full support.");
-                continue;
-            }
-            analyses.put(c, a);
-            nextBytes.put(c, bytes);
         }
         if (analyses.isEmpty()) return Set.of();
 
@@ -338,6 +326,26 @@ public final class ReloadEngine {
         return done;
     }
 
+    private void analyze(Class<?> c, byte[] bytes, Map<Class<?>, Analysis> analyses, Map<Class<?>, byte[]> nextBytes,
+                         List<String> failed) {
+        ClassNode orig = originals.get(c);
+        if (orig == null) {
+            failed.add(c.getName());
+            return;
+        }
+        ClassNode next = new ClassNode();
+        new ClassReader(bytes).accept(next, 0);
+        Analysis a = Analysis.of(orig, next);
+        if (!a.problems.isEmpty()) {
+            failed.add(c.getName());
+            Log.info("Cannot reload " + c.getName() + " on this JVM: " + String.join("; ", a.problems)
+                    + ". Run on JetBrains Runtime with -XX:+AllowEnhancedClassRedefinition for full support.");
+            return;
+        }
+        analyses.put(c, a);
+        nextBytes.put(c, bytes);
+    }
+
     private ClassState state(Class<?> c, ClassNode orig) {
         ClassState st = Registry.get(c);
         if (st != null) return st;
@@ -351,30 +359,95 @@ public final class ReloadEngine {
         return st;
     }
 
-    private void captureOriginals(Set<Class<?>> classes) {
-        List<Class<?>> need = new ArrayList<>();
-        for (Class<?> c : classes) if (!originals.containsKey(c)) need.add(c);
-        if (need.isEmpty()) return;
+    /** Current class file bytes of loaded classes, as last defined (without load-time transforms). */
+    private Map<Class<?>, byte[]> capture(Collection<Class<?>> classes) {
+        Map<Class<?>, byte[]> out = new HashMap<>();
+        if (classes.isEmpty()) return out;
         transformer.captured.clear();
-        transformer.captureSet = new HashSet<>(need);
+        transformer.captureSet = new HashSet<>(classes);
         try {
-            inst.retransformClasses(need.toArray(new Class<?>[0]));
+            inst.retransformClasses(classes.toArray(new Class<?>[0]));
         } catch (UnmodifiableClassException | RuntimeException | LinkageError e) {
-            Log.error("cannot read current definition of reloaded classes", e);
+            Log.error("cannot read current definition of " + classes, e);
         } finally {
             transformer.captureSet = null;
         }
-        for (Class<?> c : need) {
+        for (Class<?> c : classes) {
             byte[] b = transformer.captured.remove(c);
             if (b == null) continue;
-            if (config.objectStubs && apps.isApp(c.getProtectionDomain())) {
-                byte[] s = ObjectStubs.add(b);
-                if (s != null) b = s;
-            }
-            ClassNode cn = new ClassNode();
-            new ClassReader(b).accept(cn, ClassReader.SKIP_CODE);
-            originals.put(c, cn);
+            out.put(c, withStubs(c, b));
         }
+        return out;
+    }
+
+    private byte[] withStubs(Class<?> c, byte[] b) {
+        if (config.objectStubs && !enhanced && apps.isApp(c.getProtectionDomain())) {
+            byte[] s = ObjectStubs.add(b);
+            if (s != null) return s;
+        }
+        return b;
+    }
+
+    private void captureOriginals(Set<Class<?>> classes) {
+        List<Class<?>> need = new ArrayList<>();
+        for (Class<?> c : classes) if (!originals.containsKey(c)) need.add(c);
+        for (Map.Entry<Class<?>, byte[]> e : capture(need).entrySet()) {
+            ClassNode cn = new ClassNode();
+            new ClassReader(e.getValue()).accept(cn, ClassReader.SKIP_CODE);
+            originals.put(e.getKey(), cn);
+        }
+    }
+
+    /**
+     * Code that wasn't recompiled calls a superclass method directly, so when a reloaded class adds
+     * an override of an application superclass method, that method gets a prologue that forwards
+     * to the override. Returns the superclasses that need (re)definition for this.
+     */
+    private Set<Class<?>> planPrologues(Map<Class<?>, Analysis> analyses) {
+        Set<Class<?>> extra = new LinkedHashSet<>();
+        for (Map.Entry<Class<?>, Analysis> e : analyses.entrySet()) {
+            for (Map.Entry<String, MethodNode> m : e.getValue().addedMethods.entrySet()) {
+                int acc = m.getValue().access;
+                if ((acc & (Opcodes.ACC_STATIC | Opcodes.ACC_PRIVATE | Opcodes.ACC_ABSTRACT)) != 0) continue;
+                String key = m.getKey();
+                Class<?> x = realDeclarer(e.getKey().getSuperclass(), key);
+                if (x == null) continue;
+                if (!apps.isApp(x.getProtectionDomain())) {
+                    Log.debug("override of " + x.getName() + "." + key + " is only seen by recompiled callers");
+                    continue;
+                }
+                String xn = x.getName().replace('.', '/');
+                if (prologues.computeIfAbsent(xn, n -> ConcurrentHashMap.newKeySet()).add(key)) {
+                    Registry.PROLOGUED.add(xn + "." + key);
+                    extra.add(x);
+                }
+            }
+        }
+        return extra;
+    }
+
+    private static Class<?> realDeclarer(Class<?> start, String key) {
+        int sp = key.indexOf(' ');
+        String name = key.substring(0, sp);
+        String desc = key.substring(sp + 1);
+        for (Class<?> x = start; x != null; x = x.getSuperclass()) {
+            ClassState st = Registry.get(x);
+            if (st != null) {
+                Integer acc = st.originalMethods.get(key);
+                if (acc != null && (acc & (Opcodes.ACC_STATIC | Opcodes.ACC_PRIVATE)) == 0) {
+                    return (acc & Opcodes.ACC_ABSTRACT) != 0 ? null : x;
+                }
+                continue;
+            }
+            for (Method m : x.getDeclaredMethods()) {
+                if (!m.getName().equals(name) || java.lang.reflect.Modifier.isStatic(m.getModifiers())
+                        || java.lang.reflect.Modifier.isPrivate(m.getModifiers())) continue;
+                if (org.objectweb.asm.Type.getMethodDescriptor(m).equals(desc)) {
+                    return java.lang.reflect.Modifier.isAbstract(m.getModifiers()) ? null : x;
+                }
+            }
+        }
+        return null;
     }
 
     private Class<?> defineCompanion(Class<?> host, byte[] bytes) throws IllegalAccessException {
@@ -479,6 +552,10 @@ public final class ReloadEngine {
             ClassState st = statesByName.get(internalName);
             ClassNode cn = st == null ? null : originals.get(st.clazz);
             return cn == null || cn.nestMembers == null ? Set.of() : new HashSet<>(cn.nestMembers);
+        }
+
+        @Override public Set<String> prologueKeys(String internalName) {
+            return prologues.getOrDefault(internalName, Set.of());
         }
 
         @Override public String companionOf(String owner, String key) {
