@@ -1,0 +1,354 @@
+package dev.hotbrew.agent;
+
+import dev.hotbrew.core.ClassFiles;
+import dev.hotbrew.core.Context;
+import dev.hotbrew.core.ObjectStubs;
+import dev.hotbrew.core.Rewriter;
+import dev.hotbrew.rt.ClassState;
+import dev.hotbrew.rt.FieldSlot;
+import dev.hotbrew.rt.Registry;
+import org.objectweb.asm.ClassReader;
+import org.objectweb.asm.Opcodes;
+import org.objectweb.asm.tree.ClassNode;
+import org.objectweb.asm.tree.FieldNode;
+import org.objectweb.asm.tree.MethodNode;
+
+import java.io.IOException;
+import java.lang.instrument.ClassDefinition;
+import java.lang.instrument.Instrumentation;
+import java.lang.instrument.UnmodifiableClassException;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
+import java.lang.ref.WeakReference;
+import java.lang.reflect.Method;
+import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.zip.CRC32C;
+
+/** Applies batches of changed class files to the running JVM. */
+public final class ReloadEngine {
+    final Instrumentation inst;
+    final Config config;
+    private final AppClasses apps;
+    private volatile boolean enhanced;
+    private volatile boolean modeKnown;
+    final Transformer transformer;
+    private Method findLoadedClass;
+    private boolean findLoadedClassTried;
+
+    private final Map<String, List<WeakReference<ClassLoader>>> loaders = new ConcurrentHashMap<>();
+    private final Map<String, Long> hashes = new ConcurrentHashMap<>();
+    final List<ReloadListener> listeners = new CopyOnWriteArrayList<>();
+    /** Internal names of loaded application classes that use an @OnReload annotation. */
+    final Set<String> onReloadClasses = ConcurrentHashMap.newKeySet();
+    /** Created on the first structural reload, so start-up never loads the bytecode library. */
+    private volatile Structural structural;
+
+    private long reloadCount;
+    /** Attached to a running JVM: classes loaded before the agent weren't recorded. */
+    volatile boolean lateAttach;
+
+    ReloadEngine(Instrumentation inst, Config config) {
+        this.inst = inst;
+        this.config = config;
+        this.apps = new AppClasses(config.dirs);
+        // stubs are pointless with enhanced redefinition but harmless, and the mode isn't known yet
+        this.transformer = new Transformer(this, config.objectStubs && !"enhanced".equals(config.mode));
+        inst.addTransformer(transformer, true);
+    }
+
+    AppClasses apps() { return apps; }
+
+    Context context() { return structural().context; }
+
+    /** The structural engine, or null when no reload changed a class's shape yet. */
+    Structural structuralIfStarted() { return structural; }
+
+    Structural structural() {
+        Structural s = structural;
+        if (s == null) {
+            synchronized (this) {
+                s = structural;
+                if (s == null) structural = s = new Structural(this);
+            }
+        }
+        return s;
+    }
+
+    boolean isEnhanced() { return enhanced; }
+
+    /** Decided on the first reload rather than at start-up, which it would only slow down. */
+    private void decideMode() {
+        if (modeKnown) return;
+        enhanced = switch (config.mode) {
+            case "enhanced" -> true;
+            case "stock" -> false;
+            default -> Main.enhancedRedefinitionEnabled(inst);
+        };
+        modeKnown = true;
+        Log.info(enhanced ? "Enhanced class redefinition available: every kind of change reloads natively"
+                : "Stock JVM: structural changes go through HotBrew's companion classes");
+    }
+
+    void recordLoaded(String name, ClassLoader loader, byte[] bytes) {
+        List<WeakReference<ClassLoader>> l = loaders.get(name);
+        if (l == null) {
+            l = new CopyOnWriteArrayList<>();
+            List<WeakReference<ClassLoader>> prev = loaders.putIfAbsent(name, l);
+            if (prev != null) l = prev;
+        }
+        l.add(new WeakReference<>(loader));
+        hashes.putIfAbsent(name, crc(bytes));
+    }
+
+    private static long crc(byte[] b) {
+        CRC32C c = new CRC32C();
+        c.update(b, 0, b.length);
+        return c.getValue() ^ ((long) b.length << 32);
+    }
+
+    /** Result of one batch, for logging and tests. */
+    public record Result(int reloaded, int added, List<String> failed, double millis, boolean structural) {}
+
+    /** Applies class files that changed before the watcher was up. Only classes that are already loaded matter. */
+    void catchUp(Collection<Path> files) {
+        List<Path> loaded = new ArrayList<>();
+        for (Path f : files) {
+            String name = apps.classNameOf(f);
+            if (name != null && loaders.containsKey(name)) loaded.add(f);
+        }
+        if (!loaded.isEmpty()) reload(loaded);
+    }
+
+    Result reload(Collection<Path> files) {
+        return reload(files, Set.of());
+    }
+
+    /**
+     * @param created files that did not exist before: their classes are new to listeners even if
+     *                the application happened to load them before this batch was processed
+     */
+    synchronized Result reload(Collection<Path> files, Set<Path> created) {
+        decideMode();
+        long t0 = System.nanoTime();
+        Map<Class<?>, byte[]> targets = new LinkedHashMap<>();
+        Map<String, Long> newHashes = new HashMap<>();
+        List<String> fresh = new ArrayList<>();
+        for (Path file : files) {
+            String name = apps.classNameOf(file);
+            if (name == null) continue;
+            byte[] bytes = readStable(file);
+            if (bytes == null) continue;
+            long h = crc(bytes);
+            Long old = hashes.get(name);
+            if (old != null && old == h) {
+                if (created.contains(file)) fresh.add(name.replace('/', '.'));
+                continue;
+            }
+            List<Class<?>> loaded = findLoaded(name);
+            if (loaded.isEmpty()) {
+                fresh.add(name.replace('/', '.'));
+                continue;
+            }
+            for (Class<?> c : loaded) targets.put(c, bytes);
+            newHashes.put(name, h);
+        }
+        if (targets.isEmpty()) {
+            if (!fresh.isEmpty()) {
+                Log.debug(fresh.size() + " new class file(s), loaded on first use");
+                fire(Set.of(), fresh);
+            }
+            return new Result(0, fresh.size(), List.of(), (System.nanoTime() - t0) / 1e6, false);
+        }
+
+        List<String> failed = new ArrayList<>();
+        boolean structural = false;
+        Set<Class<?>> done;
+        if (enhanced) {
+            done = redefineRaw(targets, failed);
+        } else if (!Registry.anyStructural() && tryRedefine(targets)) {
+            done = targets.keySet();
+        } else {
+            structural = true;
+            done = structural().redefine(targets, failed);
+        }
+        for (Class<?> c : done) {
+            String n = c.getName().replace('.', '/');
+            Long h = newHashes.get(n);
+            if (h != null) hashes.put(n, h);
+        }
+        reloadCount += done.size();
+        double ms = (System.nanoTime() - t0) / 1e6;
+        if (!done.isEmpty()) {
+            Log.info("Reloaded " + done.size() + (done.size() == 1 ? " class" : " classes") + " in "
+                    + Math.round(ms * 10) / 10.0 + " ms" + (Log.verbose ? " " + names(done) : ""));
+            fire(new LinkedHashSet<>(done), fresh);
+        }
+        return new Result(done.size(), fresh.size(), failed, ms, structural);
+    }
+
+    private static String names(Set<Class<?>> cs) {
+        List<String> n = new ArrayList<>();
+        for (Class<?> c : cs) n.add(c.getSimpleName().isEmpty() ? c.getName() : c.getSimpleName());
+        return n.toString();
+    }
+
+    /** Loaded application classes with @OnReload methods. */
+    Set<Class<?>> onReloadLoaded() {
+        Set<Class<?>> out = new LinkedHashSet<>();
+        for (String n : onReloadClasses) out.addAll(findLoaded(n));
+        return out;
+    }
+
+    private void resetState(Set<Class<?>> done) {
+        if (done.isEmpty()) return;
+        if (config.resetStatics) {
+            for (Class<?> c : done) report(c, Resets.clearStatics(c));
+        }
+        if (!config.reset.isEmpty()) {
+            for (Class<?> c : inst.getAllLoadedClasses()) {
+                if (config.reset.contains(c.getName())) report(c, Resets.clearStatics(c));
+            }
+        }
+        int called = 0;
+        for (Class<?> c : onReloadLoaded()) called += Resets.callOnReload(c, null, done);
+        if (called > 0) Log.debug("called " + called + " @OnReload method(s)");
+    }
+
+    private static void report(Class<?> c, List<String> cleared) {
+        if (!cleared.isEmpty()) Log.info("Cleared " + c.getSimpleName() + " " + cleared);
+    }
+
+    private void fire(Set<Class<?>> done, List<String> fresh) {
+        resetState(done);
+        for (ReloadListener l : listeners) {
+            try {
+                l.reloaded(done, fresh, inst);
+            } catch (Throwable t) {
+                Log.error("reload listener " + l.getClass().getName() + " failed", t);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ direct redefinition
+
+    private boolean tryRedefine(Map<Class<?>, byte[]> targets) {
+        try {
+            inst.redefineClasses(definitions(targets));
+            return true;
+        } catch (UnsupportedOperationException e) {
+            Log.debug("shape changed, switching to structural reload: " + e.getMessage());
+            return false;
+        } catch (Throwable e) {
+            Log.debug("direct redefinition failed (" + e + "), trying structural reload");
+            return false;
+        }
+    }
+
+    Set<Class<?>> redefineRaw(Map<Class<?>, byte[]> targets, List<String> failed) {
+        try {
+            inst.redefineClasses(definitions(targets));
+            return targets.keySet();
+        } catch (Throwable e) {
+            // find out which class is at fault and apply the rest
+            Set<Class<?>> ok = new LinkedHashSet<>();
+            for (Map.Entry<Class<?>, byte[]> en : targets.entrySet()) {
+                try {
+                    inst.redefineClasses(new ClassDefinition(en.getKey(), en.getValue()));
+                    ok.add(en.getKey());
+                } catch (Throwable e2) {
+                    failed.add(en.getKey().getName());
+                    Log.error("cannot reload " + en.getKey().getName(), e2);
+                }
+            }
+            return ok;
+        }
+    }
+
+    private static ClassDefinition[] definitions(Map<Class<?>, byte[]> targets) {
+        ClassDefinition[] defs = new ClassDefinition[targets.size()];
+        int i = 0;
+        for (Map.Entry<Class<?>, byte[]> e : targets.entrySet()) defs[i++] = new ClassDefinition(e.getKey(), e.getValue());
+        return defs;
+    }
+
+    // ------------------------------------------------------------------ helpers
+
+    private List<Class<?>> findLoaded(String internalName) {
+        if (!findLoadedClassTried) {
+            findLoadedClassTried = true;
+            findLoadedClass = openFindLoadedClass(inst);
+        }
+        String binary = internalName.replace('/', '.');
+        List<Class<?>> out = new ArrayList<>();
+        List<WeakReference<ClassLoader>> refs = loaders.get(internalName);
+        if (refs != null && findLoadedClass != null) {
+            Set<ClassLoader> seen = new HashSet<>();
+            for (WeakReference<ClassLoader> r : refs) {
+                ClassLoader l = r.get();
+                if (l == null || !seen.add(l)) continue;
+                try {
+                    Class<?> c = (Class<?>) findLoadedClass.invoke(l, binary);
+                    if (c != null && c.getClassLoader() == l && !out.contains(c)) out.add(c);
+                } catch (ReflectiveOperationException ignored) {
+                    // fall through to the slow path
+                }
+            }
+            if (!out.isEmpty()) return out;
+        }
+        if (refs == null && findLoadedClass != null && !lateAttach) return out; // never loaded from a watched dir
+        for (Class<?> c : inst.getAllLoadedClasses()) {
+            if (c.getName().equals(binary)) out.add(c);
+        }
+        return out;
+    }
+
+    private static Method openFindLoadedClass(Instrumentation inst) {
+        try {
+            Module base = Object.class.getModule();
+            inst.redefineModule(base, Set.of(), Map.of(), Map.of("java.lang", Set.of(ReloadEngine.class.getModule())),
+                    Set.of(), Map.of());
+            Method m = ClassLoader.class.getDeclaredMethod("findLoadedClass", String.class);
+            m.setAccessible(true);
+            return m;
+        } catch (Throwable t) {
+            Log.debug("findLoadedClass unavailable, using slow class lookup: " + t);
+            return null;
+        }
+    }
+
+    /** Reads a class file, retrying while a compiler is still writing it. */
+    private static byte[] readStable(Path file) {
+        for (int attempt = 0; attempt < 10; attempt++) {
+            try {
+                byte[] b = Files.readAllBytes(file);
+                if (ClassFiles.complete(b)) return b;
+            } catch (NoSuchFileException e) {
+                return null;
+            } catch (IOException | RuntimeException e) {
+                // partially written; retry
+            }
+            try {
+                Thread.sleep(5);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return null;
+            }
+        }
+        Log.debug("skipping unreadable class file " + file);
+        return null;
+    }
+
+}
