@@ -51,6 +51,8 @@ final class Harness implements AutoCloseable {
             """;
 
     final Path classes;
+    /** Extra compile class path (the application under test never gets it at run time). */
+    String extraClassPath;
     private Process process;
     private Writer stdin;
     private final BlockingQueue<String> stdout = new LinkedBlockingQueue<>();
@@ -66,7 +68,9 @@ final class Harness implements AutoCloseable {
         StandardJavaFileManager fm = javac.getStandardFileManager(null, null, StandardCharsets.UTF_8);
         try {
             fm.setLocation(StandardLocation.CLASS_OUTPUT, List.of(classes.toFile()));
-            fm.setLocation(StandardLocation.CLASS_PATH, List.of(classes.toFile()));
+            List<java.io.File> cp = new ArrayList<>(List.of(classes.toFile()));
+            if (extraClassPath != null) cp.add(new java.io.File(extraClassPath));
+            fm.setLocation(StandardLocation.CLASS_PATH, cp);
         } catch (IOException e) {
             throw new RuntimeException(e);
         }

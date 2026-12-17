@@ -40,6 +40,40 @@ public final class ClassFiles {
         }
     }
 
+    private static final byte[] ON_RELOAD = "OnReload;".getBytes(java.nio.charset.StandardCharsets.ISO_8859_1);
+
+    /** True when the class uses an annotation named OnReload (one scan of the constant pool). */
+    public static boolean mentionsOnReload(byte[] b) {
+        try {
+            int n = u2(b, 8);
+            int p = 10;
+            for (int i = 1; i < n; i++) {
+                switch (b[p] & 0xFF) {
+                    case 1 -> {
+                        int len = u2(b, p + 1);
+                        if (len > ON_RELOAD.length && b[p + 2 + len] == ';') {
+                            int start = p + 3 + len - ON_RELOAD.length;
+                            byte before = b[start - 1];
+                            if ((before == '/' || before == '$' || before == 'L')
+                                    && java.util.Arrays.equals(b, start, start + ON_RELOAD.length, ON_RELOAD, 0, ON_RELOAD.length)) {
+                                return true;
+                            }
+                        }
+                        p += 3 + len;
+                    }
+                    case 3, 4, 9, 10, 11, 12, 17, 18 -> p += 5;
+                    case 5, 6 -> { p += 9; i++; }
+                    case 7, 8, 16, 19, 20 -> p += 3;
+                    case 15 -> p += 4;
+                    default -> { return false; }
+                }
+            }
+        } catch (ArrayIndexOutOfBoundsException e) {
+            // malformed: not ours to judge
+        }
+        return false;
+    }
+
     private static int attributes(byte[] b, int p) {
         int count = u2(b, p);
         p += 2;

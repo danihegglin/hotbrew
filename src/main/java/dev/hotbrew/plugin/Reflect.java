@@ -1,4 +1,4 @@
-package dev.hotbrew.plugin.spring;
+package dev.hotbrew.plugin;
 
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
@@ -9,10 +9,10 @@ import java.lang.reflect.Modifier;
  * Reflection helpers. Plugins talk to frameworks only through these so the agent has no
  * compile-time dependency on them and works whichever class loader holds the framework.
  */
-final class Reflect {
+public final class Reflect {
     private Reflect() {}
 
-    static Class<?> load(ClassLoader cl, String name) {
+    public static Class<?> load(ClassLoader cl, String name) {
         try {
             return Class.forName(name, false, cl);
         } catch (ClassNotFoundException | LinkageError e) {
@@ -20,19 +20,19 @@ final class Reflect {
         }
     }
 
-    static Object call(Object target, String name, Object... args) {
+    public static Object call(Object target, String name, Object... args) {
         Method m = find(target.getClass(), name, args, false);
         if (m == null) throw new IllegalArgumentException("no method " + name + " on " + target.getClass().getName());
         return invoke(m, target, args);
     }
 
-    static Object callStatic(Class<?> type, String name, Object... args) {
+    public static Object callStatic(Class<?> type, String name, Object... args) {
         Method m = find(type, name, args, true);
         if (m == null) throw new IllegalArgumentException("no static method " + name + " on " + type.getName());
         return invoke(m, null, args);
     }
 
-    static Object staticField(Class<?> type, String name) {
+    public static Object staticField(Class<?> type, String name) {
         try {
             Field f = type.getDeclaredField(name);
             f.setAccessible(true);
@@ -43,7 +43,7 @@ final class Reflect {
     }
 
     /** Field value, or null when the class (or its superclasses) has no such field. */
-    static Object fieldOrNull(Object target, String name) {
+    public static Object fieldOrNull(Object target, String name) {
         for (Class<?> c = target.getClass(); c != null; c = c.getSuperclass()) {
             try {
                 Field f = c.getDeclaredField(name);
@@ -58,7 +58,22 @@ final class Reflect {
         return null;
     }
 
-    static Object newInstance(Class<?> type, Object... args) {
+    public static void setField(Object target, String name, Object value) {
+        for (Class<?> c = target.getClass(); c != null; c = c.getSuperclass()) {
+            try {
+                Field f = c.getDeclaredField(name);
+                f.setAccessible(true);
+                f.set(target, value);
+                return;
+            } catch (NoSuchFieldException e) {
+                // keep looking upwards
+            } catch (ReflectiveOperationException | RuntimeException e) {
+                throw new IllegalStateException(e);
+            }
+        }
+    }
+
+    public static Object newInstance(Class<?> type, Object... args) {
         for (Constructor<?> c : type.getDeclaredConstructors()) {
             if (matches(c.getParameterTypes(), args)) {
                 try {

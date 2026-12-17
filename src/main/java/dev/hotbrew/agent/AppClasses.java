@@ -15,7 +15,17 @@ final class AppClasses {
     private final ConcurrentHashMap<String, Boolean> byName = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Boolean> byLocation = new ConcurrentHashMap<>();
 
-    AppClasses(List<Path> roots) { this.roots = roots; }
+    AppClasses(List<Path> roots) { this.roots = new java.util.concurrent.CopyOnWriteArrayList<>(roots); }
+
+    /** Adds a directory discovered at run time (a web application's WEB-INF/classes, say). */
+    boolean addRoot(Path root) {
+        Path p = root.toAbsolutePath().normalize();
+        if (roots.contains(p) || !Files.isDirectory(p)) return false;
+        roots.add(p);
+        byName.clear();
+        byLocation.clear();
+        return true;
+    }
 
     List<Path> roots() { return roots; }
 

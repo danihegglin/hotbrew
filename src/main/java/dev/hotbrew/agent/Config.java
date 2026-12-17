@@ -21,6 +21,10 @@ final class Config {
     /** auto, enhanced (JetBrains Runtime / DCEVM) or stock. */
     final String mode;
     final boolean watch;
+    /** Classes whose static maps and collections are emptied after every reload. */
+    final List<String> reset;
+    /** Empty the static maps and collections of each class that was just reloaded. */
+    final boolean resetStatics;
 
     private Config(Map<String, String> m) {
         String d = m.getOrDefault("dirs", "");
@@ -37,11 +41,15 @@ final class Config {
         this.objectStubs = Boolean.parseBoolean(m.getOrDefault("objectStubs", "true"));
         this.mode = m.getOrDefault("mode", "auto");
         this.watch = Boolean.parseBoolean(m.getOrDefault("watch", "true"));
+        List<String> r = new ArrayList<>();
+        for (String c : m.getOrDefault("reset", "").split("[;:]")) if (!c.isBlank()) r.add(c.trim());
+        this.reset = List.copyOf(r);
+        this.resetStatics = Boolean.parseBoolean(m.getOrDefault("resetStatics", "false"));
     }
 
     static Config parse(String agentArgs) {
         Map<String, String> m = new LinkedHashMap<>();
-        for (String key : new String[] {"dirs", "quietMillis", "verbose", "objectStubs", "mode", "watch"}) {
+        for (String key : new String[] {"dirs", "quietMillis", "verbose", "objectStubs", "mode", "watch", "reset", "resetStatics"}) {
             String v = System.getProperty("hotbrew." + key);
             if (v != null) m.put(key, v);
         }

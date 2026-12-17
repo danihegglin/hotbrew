@@ -26,12 +26,14 @@ class ReloadTest {
         return m;
     }
 
+    private String[] agentArgs = {};
+
     private void boot(String probe, String... more) throws Exception {
         Map<String, String> s = src(more);
         s.put("app.Main", Harness.MAIN);
         s.put("app.Probe", probe);
         h.compile(s);
-        h.start();
+        h.start(agentArgs);
     }
 
     private String reload(String probe, String... more) throws Exception {
@@ -215,5 +217,63 @@ class ReloadTest {
                 private static class Counter { private int n = 41; int next() { return ++n; } }
                 """));
         assertEquals("[a, b]/4242", h.call(), h.drainErr());
+    }
+
+    private static final String CACHING_PROBE_V1 = """
+            static final Map<String, String> CACHE = new HashMap<>();
+            public Object run() { return CACHE.computeIfAbsent("k", k -> "v1") + Lookups.get(); }
+            """;
+    private static final String CACHING_PROBE_V2 = CACHING_PROBE_V1.replace("\"v1\"", "\"v2\"");
+    private static final String LOOKUPS = """
+            package app;
+            public class Lookups {
+                private static final java.util.List<String> SEEN = new java.util.ArrayList<>();
+                static String get() { SEEN.add("x"); return "/" + SEEN.size(); }
+                %s
+            }
+            """;
+
+    @Test
+    void staleCachesSurviveByDefault() throws Exception {
+        boot(probe(CACHING_PROBE_V1), "app.Lookups", LOOKUPS.formatted(""));
+        assertEquals("v1/1", h.call());
+        reload(probe(CACHING_PROBE_V2));
+        assertEquals("v1/2", h.call());
+    }
+
+    @Test
+    void resetStaticsClearsCollectionsOfReloadedClasses() throws Exception {
+        agentArgs = new String[] {"resetStatics=true"};
+        boot(probe(CACHING_PROBE_V1), "app.Lookups", LOOKUPS.formatted(""));
+        assertEquals("v1/1", h.call());
+        reload(probe(CACHING_PROBE_V2));
+        assertEquals("v2/2", h.call(), h.drainErr());
+    }
+
+    @Test
+    void resetListClearsNamedClasses() throws Exception {
+        agentArgs = new String[] {"reset=app.Lookups;app.Missing"};
+        boot(probe(CACHING_PROBE_V1), "app.Lookups", LOOKUPS.formatted(""));
+        assertEquals("v1/1", h.call());
+        assertEquals("v1/2", h.call());
+        reload(probe(CACHING_PROBE_V2));
+        assertEquals("v1/1", h.call(), h.drainErr());
+    }
+
+    @Test
+    void onReloadMethodsAreCalled() throws Exception {
+        String own = "package app; @java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME) public @interface OnReload { }";
+        String lookups = LOOKUPS.formatted("""
+                @OnReload private static void forget() { SEEN.clear(); }
+                @dev.hotbrew.api.OnReload static void alsoWithHotBrewsAnnotation(java.util.Set<Class<?>> reloaded) { SEEN.add(reloaded.iterator().next().getSimpleName()); }
+                """);
+        h.extraClassPath = System.getProperty("hotbrew.agent.jar");
+        boot(probe(CACHING_PROBE_V1), "app.OnReload", own, "app.Lookups", lookups);
+        assertEquals("v1/1", h.call());
+        assertEquals("v1/2", h.call());
+        reload(probe(CACHING_PROBE_V2));
+        String out = h.call();
+        // both hooks ran (in either order): the list was cleared, and one of them saw the reloaded class
+        assertTrue(out.equals("v1/2") || out.equals("v1/1"), out + "\n" + h.drainErr());
     }
 }

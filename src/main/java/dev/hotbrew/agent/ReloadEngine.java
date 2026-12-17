@@ -51,6 +51,8 @@ public final class ReloadEngine {
     private final Map<String, List<WeakReference<ClassLoader>>> loaders = new ConcurrentHashMap<>();
     private final Map<String, Long> hashes = new ConcurrentHashMap<>();
     final List<ReloadListener> listeners = new CopyOnWriteArrayList<>();
+    /** Internal names of loaded application classes that use an @OnReload annotation. */
+    final Set<String> onReloadClasses = ConcurrentHashMap.newKeySet();
     /** Created on the first structural reload, so start-up never loads the bytecode library. */
     private volatile Structural structural;
 
@@ -182,7 +184,34 @@ public final class ReloadEngine {
         return n.toString();
     }
 
+    /** Loaded application classes with @OnReload methods. */
+    Set<Class<?>> onReloadLoaded() {
+        Set<Class<?>> out = new LinkedHashSet<>();
+        for (String n : onReloadClasses) out.addAll(findLoaded(n));
+        return out;
+    }
+
+    private void resetState(Set<Class<?>> done) {
+        if (done.isEmpty()) return;
+        if (config.resetStatics) {
+            for (Class<?> c : done) report(c, Resets.clearStatics(c));
+        }
+        if (!config.reset.isEmpty()) {
+            for (Class<?> c : inst.getAllLoadedClasses()) {
+                if (config.reset.contains(c.getName())) report(c, Resets.clearStatics(c));
+            }
+        }
+        int called = 0;
+        for (Class<?> c : onReloadLoaded()) called += Resets.callOnReload(c, null, done);
+        if (called > 0) Log.debug("called " + called + " @OnReload method(s)");
+    }
+
+    private static void report(Class<?> c, List<String> cleared) {
+        if (!cleared.isEmpty()) Log.info("Cleared " + c.getSimpleName() + " " + cleared);
+    }
+
     private void fire(Set<Class<?>> done, List<String> fresh) {
+        resetState(done);
         for (ReloadListener l : listeners) {
             try {
                 l.reloaded(done, fresh, inst);

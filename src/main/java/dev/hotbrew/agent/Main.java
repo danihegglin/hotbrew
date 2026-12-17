@@ -1,5 +1,7 @@
 package dev.hotbrew.agent;
 
+import dev.hotbrew.rt.Hooks;
+
 import java.lang.instrument.Instrumentation;
 import java.lang.management.ManagementFactory;
 import java.lang.reflect.Method;
@@ -24,29 +26,60 @@ public final class Main {
         ReloadEngine e = new ReloadEngine(inst, cfg);
         e.lateAttach = late;
         engine = e;
-        if (cfg.dirs.isEmpty()) {
-            Log.info("No class directories to watch. Set -Dhotbrew.dirs=<compiler output dir>.");
-            return;
-        }
+        // web application class loaders announce their class directories before loading from them
+        Hooks.listen(new java.util.function.BiConsumer<String, Object>() {
+            @Override
+            public void accept(String kind, Object o) {
+                if (kind.equals(Hooks.TOMCAT_LOADER)) dev.hotbrew.plugin.tomcat.TomcatPlugin.loaderStarted(o);
+            }
+        });
+        if (!cfg.watch) return;
         Thread t = new Thread(new Runnable() {
             @Override
             public void run() {
-            for (ReloadListener l : ServiceLoader.load(ReloadListener.class, Main.class.getClassLoader())) {
-                e.listeners.add(l);
-            }
-            try {
-                if (cfg.watch) {
-                    Watcher w = new Watcher(cfg.dirs, cfg.quietMillis, e::reload);
-                    Log.info("Watching " + cfg.dirs);
-                    w.run();
+                for (ReloadListener l : ServiceLoader.load(ReloadListener.class, Main.class.getClassLoader())) {
+                    e.listeners.add(l);
                 }
-            } catch (Throwable ex) {
-                Log.error("cannot watch " + cfg.dirs, ex);
-            }
+                try {
+                    Watcher w = new Watcher(cfg.dirs, cfg.quietMillis, e::reload);
+                    List<Path> queued;
+                    synchronized (PENDING_ROOTS) {
+                        watcher = w;
+                        queued = new java.util.ArrayList<>(PENDING_ROOTS);
+                        PENDING_ROOTS.clear();
+                    }
+                    for (Path p : queued) w.addRoot(p);
+                    if (!cfg.dirs.isEmpty()) Log.info("Watching " + cfg.dirs);
+                    else Log.debug("No class directories on the class path; waiting for web applications");
+                    w.run();
+                } catch (Throwable ex) {
+                    Log.error("cannot watch " + cfg.dirs, ex);
+                }
             }
         }, "hotbrew-watcher");
         t.setDaemon(true);
         t.start();
+    }
+
+    private static volatile Watcher watcher;
+    private static final List<Path> PENDING_ROOTS = new java.util.ArrayList<>();
+
+    /**
+     * Starts watching a class directory found at run time, for example a web application's
+     * WEB-INF/classes. Call before classes from it are loaded so they are tracked.
+     */
+    public static void addRoot(Path dir) {
+        ReloadEngine e = engine;
+        if (e == null || !e.apps().addRoot(dir)) return;
+        Path p = dir.toAbsolutePath().normalize();
+        synchronized (PENDING_ROOTS) {
+            if (watcher == null) {
+                PENDING_ROOTS.add(p);
+                p = null;
+            }
+        }
+        if (p != null) watcher.addRoot(p);
+        Log.info("Watching " + dir);
     }
 
     /** Applies changed class files right away. For tests and tools; the watcher does this on its own. */

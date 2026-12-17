@@ -1,5 +1,6 @@
 package dev.hotbrew.agent;
 
+import dev.hotbrew.core.ClassFiles;
 import dev.hotbrew.core.FrameworkHooks;
 import dev.hotbrew.core.ObjectStubs;
 import dev.hotbrew.core.Rewriter;
@@ -47,6 +48,7 @@ final class Transformer implements ClassFileTransformer {
             if (FrameworkHooks.wants(name)) return FrameworkHooks.apply(name, bytes);
             if (!engine.apps().isApp(pd)) return null;
             engine.recordLoaded(name, loader, bytes);
+            if (ClassFiles.mentionsOnReload(bytes)) engine.onReloadClasses.add(name);
             byte[] out = null;
             byte[] current = bytes;
             if (stubs) {

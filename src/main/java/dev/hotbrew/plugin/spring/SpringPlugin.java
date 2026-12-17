@@ -2,6 +2,7 @@ package dev.hotbrew.plugin.spring;
 
 import dev.hotbrew.agent.ReloadListener;
 import dev.hotbrew.agent.Shapes;
+import dev.hotbrew.plugin.Reflect;
 import dev.hotbrew.rt.Hooks;
 
 import java.lang.instrument.Instrumentation;
@@ -38,18 +39,23 @@ public final class SpringPlugin implements ReloadListener {
     }
 
     private void refresh(Object ctx, Set<Class<?>> reloaded, List<String> newClasses) {
-        ClassLoader cl = ctx.getClass().getClassLoader();
+        ClassLoader cl = (ClassLoader) Reflect.call(ctx, "getClassLoader");
+        if (cl == null) cl = ctx.getClass().getClassLoader();
         Object bf = Reflect.call(ctx, "getBeanFactory");
         clearCaches(cl, bf);
 
         // new beans first: changed beans may now depend on them
         List<String> added = registerNewComponents(cl, bf, newClasses);
         Set<String> changed = new LinkedHashSet<>();
+        Set<Class<?>> onReload = reloaded.isEmpty() ? Set.of() : Shapes.onReloadClasses();
         if (!reloaded.isEmpty()) {
             for (String name : (String[]) Reflect.call(bf, "getSingletonNames")) {
                 Object bean = Reflect.call(bf, "getSingleton", name);
                 if (bean == null) continue;
                 Object target = unwrap(bean, cl);
+                for (Class<?> k = userClass(target.getClass()); k != null && !onReload.isEmpty(); k = k.getSuperclass()) {
+                    if (onReload.contains(k)) dev.hotbrew.agent.Resets.callOnReload(k, target, reloaded);
+                }
                 if (!reloaded.contains(userClass(target.getClass()))) continue;
                 Reflect.call(bf, "autowireBean", target); // picks up new or changed @Autowired / @Value members
                 injectAddedFields(bf, target);

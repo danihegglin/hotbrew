@@ -85,6 +85,132 @@ class SpringReloadTest {
         throw new AssertionError("never saw '" + fragment + "'\n" + String.join("\n", all));
     }
 
+    private void launch(String... appArgs) throws Exception {
+        List<String> cmd = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString()));
+        cmd.addAll(Harness.jvmArgs());
+        cmd.addAll(List.of("-javaagent:" + System.getProperty("hotbrew.agent.jar") + "=dirs=" + classes + ",quietMillis=10",
+                "-cp", classes + java.io.File.pathSeparator + cp, "demo.App", "--server.port=" + port));
+        cmd.addAll(List.of(appArgs));
+        ProcessBuilder pb = new ProcessBuilder(cmd).redirectErrorStream(true);
+        pb.environment().remove("JAVA_TOOL_OPTIONS");
+        pb.environment().remove("_JAVA_OPTIONS");
+        process = pb.start();
+        Thread t = new Thread(() -> {
+            try (BufferedReader r = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
+                String l;
+                while ((l = r.readLine()) != null) {
+                    synchronized (all) { all.add(l); }
+                    log.add(l);
+                }
+            } catch (IOException ignored) {
+                // process ended
+            }
+        });
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private String logText() {
+        synchronized (all) { return String.join("\n", all); }
+    }
+
+    private static final String APP = """
+            package demo;
+            @org.springframework.boot.autoconfigure.SpringBootApplication
+            public class App { public static void main(String[] a) { org.springframework.boot.SpringApplication.run(App.class, a); } }
+            """;
+
+    private static final String PERSON = """
+            package demo;
+            import jakarta.persistence.*;
+            @Entity @Table(name = "%s")
+            public class Person {
+                @Id @GeneratedValue private Long id;
+                private String name;
+                %s
+                protected Person() { }
+                public Person(String name) { this.name = name; }
+                public String getName() { return name; }
+            }
+            """;
+
+    private static final String DTO = """
+            package demo;
+            public class PersonDto {
+                private final Person p;
+                public PersonDto(Person p) { this.p = p; }
+                @com.fasterxml.jackson.annotation.JsonProperty("%s") public String getName() { return p.getName(); }
+                %s
+            }
+            """;
+
+    @Test
+    void jacksonHibernateAndOnReload() throws Exception {
+        write("App", APP);
+        write("Person", PERSON.formatted("person", ""));
+        write("PersonDto", DTO.formatted("name", ""));
+        write("PersonRepository", """
+                package demo;
+                public interface PersonRepository extends org.springframework.data.jpa.repository.JpaRepository<Person, Long> { }
+                """);
+        write("Hits", """
+                package demo;
+                @org.springframework.stereotype.Component
+                public class Hits {
+                    private final java.util.List<String> seen = new java.util.ArrayList<>();
+                    public synchronized int hit() { seen.add("x"); return seen.size(); }
+                    @dev.hotbrew.api.OnReload synchronized void forget() { seen.clear(); }
+                }
+                """);
+        write("PeopleController", """
+                package demo;
+                import org.springframework.web.bind.annotation.*;
+                @RestController
+                public class PeopleController {
+                    private final PersonRepository repo;
+                    private final Hits hits;
+                    public PeopleController(PersonRepository repo, Hits hits) { this.repo = repo; this.hits = hits; }
+                    @GetMapping("/add") public long add(@RequestParam("name") String name) { repo.save(new Person(name)); return repo.count(); }
+                    @GetMapping("/people") public java.util.List<PersonDto> people() { return repo.findAll().stream().map(PersonDto::new).toList(); }
+                    @GetMapping("/hits") public int hits() { return hits.hit(); }
+                }
+                """);
+        cp = cp + java.io.File.pathSeparator + System.getProperty("hotbrew.agent.jar"); // for @OnReload at compile time
+        compile();
+        launch("--spring.jpa.hibernate.ddl-auto=update");
+        awaitLine("Started App");
+        assertEquals("1", get("/add?name=Ada"));
+        assertEquals("[{\"name\":\"Ada\"}]", get("/people"));
+        assertEquals("1", get("/hits"));
+        assertEquals("2", get("/hits"));
+
+        // Jackson: renamed JSON property. The @OnReload method of the Hits bean runs too.
+        write("PersonDto", DTO.formatted("fullName", ""));
+        compile();
+        awaitLine("Reloaded");
+        Thread.sleep(500);
+        assertEquals("[{\"fullName\":\"Ada\"}]", get("/people"), logText());
+        assertEquals("1", get("/hits"), logText());
+
+        // Hibernate: the entity now maps to another table, which hbm2ddl creates on rebuild
+        write("Person", PERSON.formatted("person_v2", ""));
+        compile();
+        awaitLine("Hibernate: rebuilt");
+        assertEquals("[]", get("/people"), logText());
+        assertEquals("1", get("/add?name=Grace"));
+
+        if (Harness.enhanced()) {
+            // with enhanced redefinition, new persistent fields and JSON properties appear too
+            write("Person", PERSON.formatted("person_v2", "private Integer age = 36; public Integer getAge() { return age; }"));
+            write("PersonDto", DTO.formatted("fullName", "public Integer getAge() { return p.getAge(); }"));
+            compile();
+            awaitLine("Hibernate: rebuilt");
+            assertEquals("2", get("/add?name=Edsger"), logText());
+            String people = get("/people");
+            org.junit.jupiter.api.Assertions.assertTrue(people.contains("\"age\":36"), people + "\n" + logText());
+        }
+    }
+
     @Test
     void controllersServicesAndEndpointsReload() throws Exception {
         write("App", """
@@ -108,27 +234,7 @@ class SpringReloadTest {
                 }
                 """);
         compile();
-        List<String> cmd = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString()));
-        cmd.addAll(Harness.jvmArgs());
-        cmd.addAll(List.of("-javaagent:" + System.getProperty("hotbrew.agent.jar") + "=dirs=" + classes + ",quietMillis=10",
-                "-cp", classes + java.io.File.pathSeparator + cp, "demo.App", "--server.port=" + port));
-        ProcessBuilder pb = new ProcessBuilder(cmd).redirectErrorStream(true);
-        pb.environment().remove("JAVA_TOOL_OPTIONS");
-        pb.environment().remove("_JAVA_OPTIONS");
-        process = pb.start();
-        Thread t = new Thread(() -> {
-            try (BufferedReader r = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
-                String l;
-                while ((l = r.readLine()) != null) {
-                    synchronized (all) { all.add(l); }
-                    log.add(l);
-                }
-            } catch (IOException ignored) {
-                // process ended
-            }
-        });
-        t.setDaemon(true);
-        t.start();
+        launch();
         awaitLine("Started App");
         assertEquals("Hello world", get("/api/hello"));
 

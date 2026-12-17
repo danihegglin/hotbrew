@@ -92,6 +92,15 @@ final class Watcher implements Runnable {
         }
     }
 
+    /** Starts watching another directory tree. Safe to call from any thread. */
+    void addRoot(Path root) {
+        try {
+            registerTree(root, null);
+        } catch (IOException e) {
+            Log.error("cannot watch " + root, e);
+        }
+    }
+
     private void drain(WatchKey key, Set<Path> pending) {
         Path dir = keys.get(key);
         for (WatchEvent<?> ev : key.pollEvents()) {

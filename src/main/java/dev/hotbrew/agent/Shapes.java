@@ -13,6 +13,7 @@ import org.objectweb.asm.tree.MethodNode;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -94,6 +95,12 @@ public final class Shapes {
         }
         BRIDGES.put(c, new Object[] {st.version, bridge});
         return bridge;
+    }
+
+    /** Loaded application classes that have @OnReload methods (for plugins that know their instances). */
+    public static Set<Class<?>> onReloadClasses() {
+        ReloadEngine e = Main.engine();
+        return e == null ? Set.of() : e.onReloadLoaded();
     }
 
     public static boolean isBridge(Class<?> c) { return c.getName().contains("$$HBBridge$"); }

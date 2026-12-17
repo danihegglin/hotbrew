@@ -1,1 +1,4 @@
 dev.hotbrew.plugin.spring.SpringPlugin
+dev.hotbrew.plugin.jackson.JacksonPlugin
+dev.hotbrew.plugin.hibernate.HibernatePlugin
+dev.hotbrew.plugin.tomcat.TomcatPlugin
