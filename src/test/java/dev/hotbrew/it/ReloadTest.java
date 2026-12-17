@@ -1,0 +1,173 @@
+package dev.hotbrew.it;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/** End-to-end reload scenarios on a stock JVM. Each test edits a running application. */
+class ReloadTest {
+    private Harness h;
+
+    @BeforeEach
+    void setUp() throws Exception { h = new Harness(); }
+
+    @AfterEach
+    void tearDown() throws Exception { h.close(); }
+
+    private static Map<String, String> src(String... pairs) {
+        Map<String, String> m = new LinkedHashMap<>();
+        for (int i = 0; i < pairs.length; i += 2) m.put(pairs[i], pairs[i + 1]);
+        return m;
+    }
+
+    private void boot(String probe, String... more) throws Exception {
+        Map<String, String> s = src(more);
+        s.put("app.Main", Harness.MAIN);
+        s.put("app.Probe", probe);
+        h.compile(s);
+        h.start();
+    }
+
+    private String reload(String probe, String... more) throws Exception {
+        Map<String, String> s = src(more);
+        s.put("app.Probe", probe);
+        return h.update(s);
+    }
+
+    private static String probe(String body) {
+        return "package app;\nimport java.util.*;\nimport java.util.function.*;\npublic class Probe {\n" + body + "\n}\n";
+    }
+
+    @Test
+    void methodBody() throws Exception {
+        boot(probe("public Object run() { return \"v1\"; }"));
+        assertEquals("v1", h.call());
+        assertTrue(reload(probe("public Object run() { return \"v2\"; }")).contains("Reloaded"));
+        assertEquals("v2", h.call());
+    }
+
+    @Test
+    void addInstanceAndStaticMethods() throws Exception {
+        boot(probe("int n = 41; public Object run() { return n; }"));
+        assertEquals("41", h.call());
+        reload(probe("""
+                int n = 41;
+                public Object run() { return twice(inc()) + ":" + label("x"); }
+                private int inc() { return n + 1; }
+                static int twice(int v) { return v * 2; }
+                public String label(String s) { return s + n; }
+                """));
+        assertEquals("84:x41", h.call(), h.drainErr());
+    }
+
+    @Test
+    void addFields() throws Exception {
+        boot(probe("public Object run() { return \"start\"; }"));
+        h.call();
+        reload(probe("""
+                int counter;
+                long big = 7;
+                String name = "fresh";
+                static int calls = 100;
+                static final String CONST = "K";
+                public Object run() { counter++; calls++; return counter + "," + big + "," + name + "," + calls + "," + CONST + "," + new Probe().name; }
+                """));
+        // the existing instance gets the declared initial values too, computed on first access
+        assertEquals("1,7,fresh,101,K,fresh", h.call(), h.drainErr());
+        assertEquals("2,7,fresh,102,K,fresh", h.call());
+    }
+
+    @Test
+    void addLambdasAndMethodRefs() throws Exception {
+        boot(probe("public Object run() { return List.of(1, 2, 3); }"));
+        h.call();
+        reload(probe("""
+                int base = 10;
+                public Object run() {
+                    Function<Integer, Integer> f = x -> x + base;
+                    return List.of(1, 2, 3).stream().map(f).map(this::fmt).toList();
+                }
+                private String fmt(int v) { return "#" + v; }
+                """));
+        assertEquals("[#11, #12, #13]", h.call(), h.drainErr());
+    }
+
+    @Test
+    void addToStringAndRemoveIt() throws Exception {
+        boot(probe("public Object run() { return new Probe().toString().startsWith(\"app.Probe@\"); }"));
+        assertEquals("true", h.call());
+        reload(probe("public Object run() { return new Probe().toString(); } public String toString() { return \"pretty\"; }"));
+        assertEquals("pretty", h.call(), h.drainErr());
+        reload(probe("public Object run() { return new Probe().toString().startsWith(\"app.Probe@\"); }"));
+        assertEquals("true", h.call(), h.drainErr());
+    }
+
+    @Test
+    void newClassUsesNewMembers() throws Exception {
+        boot(probe("public Object run() { return 1; }"));
+        h.call();
+        reload(probe("""
+                private int secret = 5;
+                public Object run() { return new Helper().use(this) + new Inner().peek(); }
+                int reveal() { return secret * 2; }
+                private class Inner { int peek() { return secret; } }
+                """), "app.Helper", """
+                package app;
+                class Helper { int use(Probe p) { return p.reveal() + 1; } }
+                """);
+        assertEquals("16", h.call(), h.drainErr());
+    }
+
+    @Test
+    void virtualDispatchToAddedOverrides() throws Exception {
+        String animal = "package app; public class Animal { public String name() { return \"animal\"; } }";
+        String dog = "package app; public class Dog extends Animal { }";
+        boot(probe("public Object run() { Animal a = new Dog(); return a.name(); }"), "app.Animal", animal, "app.Dog", dog);
+        assertEquals("animal", h.call());
+        reload(probe("public Object run() { Animal a = new Dog(); Animal b = new Animal(); return a.sound() + \"/\" + b.sound(); }"),
+                "app.Animal", "package app; public class Animal { public String name() { return \"animal\"; } public String sound() { return \"...\"; } }",
+                "app.Dog", "package app; public class Dog extends Animal { public String sound() { return \"woof+\" + super.sound(); } }");
+        assertEquals("woof+.../...", h.call(), h.drainErr());
+    }
+
+    @Test
+    void interfaceDefaultMethodAdded() throws Exception {
+        String shape = "package app; public interface Shape { int sides(); }";
+        String sq = "package app; public class Square implements Shape { public int sides() { return 4; } }";
+        boot(probe("public Object run() { Shape s = new Square(); return s.sides(); }"), "app.Shape", shape, "app.Square", sq);
+        assertEquals("4", h.call());
+        reload(probe("public Object run() { Shape s = new Square(); return s.describe(); }"),
+                "app.Shape", "package app; public interface Shape { int sides(); default String describe() { return sides() + \" sides\"; } }");
+        assertEquals("4 sides", h.call(), h.drainErr());
+    }
+
+    @Test
+    void manyVersionsInARow() throws Exception {
+        boot(probe("public Object run() { return 0; }"));
+        h.call();
+        for (int v = 1; v <= 5; v++) {
+            StringBuilder b = new StringBuilder("public Object run() { return ");
+            for (int i = 1; i <= v; i++) b.append(i > 1 ? " + " : "").append("m").append(i).append("()");
+            b.append("; }\n");
+            for (int i = 1; i <= v; i++) b.append("int m").append(i).append("() { return ").append(i).append("; }\n");
+            b.append("int f").append(v).append(" = 1;\n");
+            reload(probe(b.toString()));
+            assertEquals(String.valueOf(v * (v + 1) / 2), h.call(), h.drainErr());
+        }
+    }
+
+    @Test
+    void unsupportedChangeIsReportedAndAppKeepsRunning() throws Exception {
+        boot(probe("public Object run() { return \"ok\"; }"));
+        h.call();
+        String msg = reload("package app; public class Probe extends java.util.ArrayList<String> { public Object run() { return \"x\"; } }");
+        assertTrue(msg.contains("Cannot reload"), msg);
+        assertEquals("ok", h.call());
+    }
+}
