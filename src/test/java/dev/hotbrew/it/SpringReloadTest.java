@@ -200,7 +200,7 @@ class SpringReloadTest {
         compile();
         awaitLine("Reloaded");
         awaitGet("[{\"fullName\":\"Ada\"}]", "/people");
-        assertEquals("1", get("/hits"), logText());
+        awaitGet("1", "/hits");
 
         // Hibernate: the entity now maps to another table, which hbm2ddl creates on rebuild
         write("Person", PERSON.formatted("person_v2", ""));
@@ -280,7 +280,7 @@ class SpringReloadTest {
         compile();
         awaitLine("Spring: refreshed");
         awaitGet("Hi world #1", "/api/hello");
-        assertEquals("Bye you true #2", get("/api/bye/you"));
+        awaitGet("Bye you true #2", "/api/bye/you"); // mappings are registered just after the code is live
 
         // brand-new controller, and a changed mapping
         write("TimeController", """
@@ -303,7 +303,7 @@ class SpringReloadTest {
         awaitLine("Spring: refreshed");
         awaitGet("noon", "/time");
         awaitGet("Hi world", "/api/hey");
-        assertEquals("404", get("/api/hello"));
-        assertEquals("404", get("/api/bye/you"));
+        awaitGet("404", "/api/hello");
+        awaitGet("404", "/api/bye/you");
     }
 }
