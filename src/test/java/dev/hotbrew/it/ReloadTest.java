@@ -349,6 +349,26 @@ class ReloadTest {
     }
 
     @Test
+    void callerThatArrivesBeforeTheNewMemberItCalls() throws Exception {
+        String helper = "package app; public class Helper { static String base() { return \"v1\"; } %s }";
+        boot(probe("public Object run() { return Helper.base(); }"), "app.Helper", helper.formatted(""));
+        assertEquals("v1", h.call());
+        // one compile, delivered as two batches: first the caller, then the class with the new members
+        try (Harness staged = new Harness()) {
+            Map<String, String> s = src("app.Helper", helper.formatted("static int count = 40; static String extra() { return \"v\" + (count + 2); }"));
+            s.put("app.Main", Harness.MAIN);
+            s.put("app.Probe", probe("public Object run() { return Helper.extra() + \"/\" + Helper.count; }"));
+            staged.compile(s);
+            assertTrue(h.deliver(staged.classes, "app/Probe.class").contains("Reloaded"));
+            // fails, and the JVM remembers that it could not resolve the call
+            if (!Harness.enhanced()) h.call();
+            assertTrue(h.deliver(staged.classes, "app/Helper.class").contains("Reloaded"));
+        }
+        // natively added static fields start at their default value
+        assertEquals(Harness.enhanced() ? "v2/0" : "v42/40", h.call(), h.drainErr());
+    }
+
+    @Test
     void watchingResumesAfterTheClassDirectoryIsDeleted() throws Exception {
         boot(probe("public Object run() { return \"v0\"; }"));
         // the watcher starts in the background: a first reload shows that it is up

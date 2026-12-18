@@ -158,6 +158,7 @@ public final class ReloadEngine {
         for (Path file : files) {
             String name = apps.classNameOf(file);
             if (name == null) continue;
+            edited.add(name);
             byte[] bytes = readStable(file);
             if (bytes == null) continue;
             long h = crc(bytes);
@@ -191,7 +192,9 @@ public final class ReloadEngine {
             done = targets.keySet();
         } else {
             structural = true;
-            done = structural().redefine(targets, failed);
+            Set<String> known = addedMembers();
+            done = new LinkedHashSet<>(structural().redefine(targets, failed));
+            done.addAll(relinkEarlierCallers(known, targets, newHashes, failed));
         }
         for (Class<?> c : done) {
             String n = c.getName().replace('.', '/');
@@ -206,6 +209,44 @@ public final class ReloadEngine {
             fire(new LinkedHashSet<>(done), fresh);
         }
         return new Result(done.size(), fresh.size(), failed, ms, structural);
+    }
+
+    /** Internal names of the classes whose files changed since start-up: all the code that can be newer than the JVM's. */
+    private final Set<String> edited = ConcurrentHashMap.newKeySet();
+
+    private static Set<String> addedMembers() {
+        Set<String> all = new HashSet<>(Registry.ADDED_METHODS);
+        all.addAll(Registry.ADDED_FIELDS);
+        return all;
+    }
+
+    /**
+     * A compiler's output can arrive in more than one batch. When the caller of a new method or
+     * field came in before the class that gains it, the caller was installed with a plain access
+     * that the JVM cannot resolve, as the member only exists in HotBrew's bookkeeping. Now that
+     * the member is known, such callers are installed again and reach it.
+     */
+    private Set<Class<?>> relinkEarlierCallers(Set<String> knownBefore, Map<Class<?>, byte[]> batch,
+                                               Map<String, Long> newHashes, List<String> failed) {
+        Set<String> names = new HashSet<>();
+        for (String key : addedMembers()) {
+            if (!knownBefore.contains(key)) names.add(key.substring(0, key.indexOf(' ')));
+        }
+        if (names.isEmpty()) return Set.of();
+        Map<Class<?>, byte[]> callers = new LinkedHashMap<>();
+        for (String name : edited) {
+            List<Class<?>> loaded = new ArrayList<>(findLoaded(name));
+            loaded.removeAll(batch.keySet());
+            if (loaded.isEmpty()) continue;
+            Path file = apps.fileOf(name);
+            byte[] bytes = file == null ? null : readStable(file);
+            if (bytes == null || !ClassFiles.mentionsAny(bytes, names)) continue;
+            for (Class<?> c : loaded) callers.put(c, bytes);
+            newHashes.put(name, crc(bytes));
+        }
+        if (callers.isEmpty()) return Set.of();
+        Log.debug("installing again, to reach new members: " + names(callers.keySet()));
+        return structural().redefine(callers, failed);
     }
 
     private static String names(Set<Class<?>> cs) {

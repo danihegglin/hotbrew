@@ -44,6 +44,15 @@ final class AppClasses {
         return null;
     }
 
+    /** The class file of a class under one of the roots, or null. */
+    Path fileOf(String internalName) {
+        for (Path root : roots) {
+            Path p = root.resolve(internalName + ".class");
+            if (Files.isRegularFile(p)) return p;
+        }
+        return null;
+    }
+
     boolean isApp(String internalName) {
         Boolean known = byName.get(internalName);
         if (known != null) return known;
