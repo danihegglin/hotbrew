@@ -23,7 +23,7 @@ It replaces Tomcat's own context reload: classes change in place, the web applic
 running, and sessions, the servlet context and open connections stay as they are.
 
 To see it working before you set up your own project, run the [sample application](sample/README.md):
-a small servlet application on Tomcat in Docker, with four things to try, including a cache reset.
+a small servlet application on Tomcat in Docker, with five things to try, including a cache reset.
 
 ### Standalone Tomcat, step by step
 
@@ -337,6 +337,318 @@ computed. Three ways to reset them:
 - **`resetStatics=true`** empties the static maps and collections of each class that was just
   reloaded.
 
+Add **`resetTo=null`** to either of the last two to set the fields to `null` instead of emptying
+them, for code that builds a collection on first use (`if (cache == null) cache = load();`).
+`final` fields can't be set to `null` and are emptied as before.
+
+### Resetting lazily filled collections
+
+Many applications fill a collection the first time it is needed:
+
+```java
+private static List<Country> countries;
+
+static List<Country> countries() {
+    if (countries == null) countries = loadCountries();
+    return countries;
+}
+```
+
+After a change to `loadCountries()` the old list is still there. With **`resetLazy=true`**
+HotBrew finds these fields itself and sets all of them back to `null` after every reload, so each
+is loaded again on its next use:
+
+```
+[HotBrew] Reloaded 1 class in 5.4 ms
+[HotBrew] Reset Countries [countries]
+[HotBrew] Reset 1 lazily filled collection in 1 class to null in 0.8 ms
+```
+
+It needs no class names and no change to the code. It covers every loaded application class,
+not only the ones just reloaded, because HotBrew cannot tell which lists depend on the code that
+changed. If one of them is slow to load, name the classes to reset with `reset=` and
+`resetTo=null` instead.
+
+A field counts as lazily filled when it is a static, non-final `Map` or `Collection`, the static
+initializer does not assign it, and code in its own class tests it for `null` (including the
+double-checked locking form). Not covered: instance fields, fields with another declared type
+(a holder object, an `Optional`), and on a stock JVM static fields that a reload added.
+
+## What reloads on Tomcat
+
+| Change | Result |
+| --- | --- |
+| Code in servlets, filters, listeners and any other class in `WEB-INF/classes` | Reloaded in place; existing servlet instances and sessions are kept |
+| New methods, fields and classes | Work as everywhere else (see [What reloads](#what-reloads)) |
+| New servlet class with `@WebServlet` | Registered and mapped, without a restart |
+| Changed `urlPatterns` / `value` on `@WebServlet` | Old patterns unmapped, new ones mapped |
+| JSP files | Recompiled by Tomcat itself, as always |
+
+When a servlet is registered or re-mapped, HotBrew says so:
+
+```
+[HotBrew] Tomcat: registered PriceServlet, mapped /price
+```
+
+### Tomcat in Docker
+
+HotBrew runs inside the container, in Tomcat's JVM, so two things have to get in there: the agent
+jar and your freshly compiled classes. You keep compiling on your machine as usual. The examples
+use the official `tomcat` image, where Tomcat lives in `/usr/local/tomcat`.
+
+**With bind mounts** (the simplest setup). `compose.yaml`:
+
+```yaml
+services:
+  tomcat:
+    image: tomcat:11.0-jdk21
+    ports:
+      - "8080:8080"
+    environment:
+      CATALINA_OPTS: "-javaagent:/opt/hotbrew/hotbrew-agent.jar"
+    volumes:
+      - ./tools/hotbrew-agent.jar:/opt/hotbrew/hotbrew-agent.jar:ro
+      - ./target/shop-1.0:/usr/local/tomcat/webapps/shop
+```
+
+The first volume brings the agent in, the second mounts the exploded application (the directory
+that contains `WEB-INF`) where Tomcat deploys from. `CATALINA_OPTS` is picked up by the image's
+start script, so no `setenv.sh` is needed. The same with plain `docker run`:
+
+```
+docker run --rm -p 8080:8080 \
+  -e CATALINA_OPTS="-javaagent:/opt/hotbrew/hotbrew-agent.jar" \
+  -v "$PWD/tools/hotbrew-agent.jar:/opt/hotbrew/hotbrew-agent.jar:ro" \
+  -v "$PWD/target/shop-1.0:/usr/local/tomcat/webapps/shop" \
+  tomcat:11.0-jdk21
+```
+
+Start it and check the container log (`docker compose logs -f tomcat`). The path is the one
+inside the container:
+
+```
+[HotBrew] Watching /usr/local/tomcat/webapps/shop/WEB-INF/classes
+```
+
+Now compile on the host (IDE, `mvn compile war:exploded`, Gradle), and the log shows
+`[HotBrew] Reloaded 1 class in ...`.
+
+**Without bind mounts: Compose Watch.** If the application is copied into the image, let Compose
+copy changed class files into the running container. `Dockerfile`:
+
+```dockerfile
+FROM tomcat:11.0-jdk21
+COPY tools/hotbrew-agent.jar /opt/hotbrew/hotbrew-agent.jar
+COPY target/shop-1.0/ /usr/local/tomcat/webapps/shop/
+ENV CATALINA_OPTS="-javaagent:/opt/hotbrew/hotbrew-agent.jar"
+```
+
+`compose.yaml`:
+
+```yaml
+services:
+  tomcat:
+    build: .
+    ports:
+      - "8080:8080"
+    develop:
+      watch:
+        - action: sync
+          path: ./target/shop-1.0
+          target: /usr/local/tomcat/webapps/shop
+```
+
+Run `docker compose up --build --watch`. Use the `sync` action only: `sync+restart` and `rebuild`
+restart the container, which is exactly what HotBrew makes unnecessary.
+
+**If nothing reloads**, the change notifications are not reaching the container. HotBrew relies
+on the operating system reporting file changes, and with a bind mount that depends on how Docker
+shares files with your machine:
+
+| Host | Bind mounts |
+| --- | --- |
+| Linux (Docker Engine) | Work. |
+| macOS (Docker Desktop) | Normally work with the default file sharing. |
+| Windows (Docker Desktop, WSL 2) | Work only when the project is stored in the WSL 2 Linux file system (`\\wsl$\...`), not on a Windows drive such as `C:\`. Docker does not pass change notifications for Windows drives into Linux containers. |
+
+Where bind mounts don't deliver notifications, use the Compose Watch setup above: it writes the
+files inside the container, so the changes are always seen.
+
+A few more points for containers:
+
+- **Use the agent only in a development image or compose file**, not in the image you ship.
+- **Mount the exploded directory, not a `.war` file**, and mount it under `webapps/` (or point a
+  context `docBase` at wherever you mount it).
+- **The image needs JDK 17 or newer** (for example `tomcat:11.0-jdk21`, `tomcat:10.1-jdk17`).
+- If your build writes classes to another directory than the one Tomcat serves (see above), mount
+  that directory too and name it with `dirs=`, using the path inside the container:
+  `-javaagent:/opt/hotbrew/hotbrew-agent.jar=dirs=/work/classes`.
+
+### Things to know
+
+- **Servlet instances are kept**, so `init()` does not run again. State set up there (or cached
+  in fields) stays until you clear it: see [Clearing caches after a reload](#clearing-caches-after-a-reload).
+- **New `@WebFilter` and `@WebListener` classes and edits to `web.xml` are not applied.** Code
+  changes inside existing filters and listeners are. For a new filter or a changed `web.xml`,
+  restart the application once.
+- **Classes in `WEB-INF/lib/*.jar` are not watched.** If you work on a library together with the
+  application, put its class directory on the application's class path instead of the jar.
+- **A field added to a servlet that already exists** gets the value of its initializer on a
+  stock JVM. On JetBrains Runtime with enhanced redefinition it starts empty (`0`/`null`) on
+  objects created before the reload, which is how that JVM feature works.
+- Both `jakarta.servlet` and `javax.servlet` annotations are recognised. The automated test runs
+  on Tomcat 11 with its real web application class loader; older Tomcat versions use the same
+  code path but are not part of the test suite.
+
+## Using HotBrew
+
+### 1. Get the agent
+
+```
+git clone https://github.com/danihegglin/hotbrew && cd hotbrew
+mvn package -DskipTests
+# -> target/hotbrew-agent-0.1.0-SNAPSHOT.jar   (copy it wherever you like, e.g. ~/tools/hotbrew-agent.jar)
+```
+
+### 2. Start your application with it
+
+Add one JVM option. HotBrew watches every class directory on the class path, so there is
+normally nothing else to configure.
+
+**Plain `java`**
+
+```
+java -javaagent:$HOME/tools/hotbrew-agent.jar -cp target/classes:lib/* com.example.App
+```
+
+**Maven**
+
+```
+# Spring Boot
+mvn spring-boot:run -Dspring-boot.run.jvmArguments="-javaagent:$HOME/tools/hotbrew-agent.jar"
+
+# exec plugin (exec:exec, since exec:java runs inside Maven's own JVM)
+mvn exec:exec -Dexec.executable=java -Dexec.args="-javaagent:$HOME/tools/hotbrew-agent.jar -cp %classpath com.example.App"
+```
+
+**Gradle** (`build.gradle`; works for `run` and `bootRun`)
+
+```groovy
+tasks.withType(JavaExec).configureEach {
+    jvmArgs "-javaagent:${System.getProperty('user.home')}/tools/hotbrew-agent.jar"
+}
+```
+
+**IntelliJ IDEA**: Run > Edit Configurations > your application > Modify options > Add VM options:
+`-javaagent:/home/you/tools/hotbrew-agent.jar`. **Eclipse / VS Code**: put the same option in the
+launch configuration's VM arguments.
+
+**Tomcat**: add the same option to `CATALINA_OPTS` and deploy the application as an exploded
+directory. [HotBrew on Tomcat](#hotbrew-on-tomcat) above walks through it step by step.
+
+Run from class directories, not from a packaged jar: classes inside a `.jar` or `.war` file
+aren't watched (that is what the IDE, `spring-boot:run` and `bootRun` do anyway).
+
+When it works you see, right after start:
+
+```
+[HotBrew] Watching [/work/shop/target/classes]
+```
+
+### 3. Edit, compile, done
+
+HotBrew watches class files, not sources, so any compiler triggers a reload:
+
+- **IntelliJ IDEA**: Build > Build Project (Ctrl+F9 / Cmd+F9). For reload-on-save turn on
+  Settings > Build, Execution, Deployment > Compiler > "Build project automatically" and
+  Settings > Advanced Settings > "Allow auto-make to start even if developed application is currently running".
+- **Eclipse / VS Code**: automatic build is on by default, so saving a file is enough.
+- **Maven**: `mvn compile` in a second terminal. **Gradle**: `./gradlew -t classes` recompiles on every save.
+
+Each compile becomes one reload batch: HotBrew waits until writes go quiet, then applies every
+changed class in a single atomic redefinition.
+
+```
+[HotBrew] Reloaded 3 classes in 7.2 ms
+```
+
+### 4. Optional: everything reloads on JetBrains Runtime
+
+On a stock JDK a few kinds of change can't be applied (see the table below), and libraries that
+discover fields and methods through reflection don't see members a reload added. Both limits go
+away on [JetBrains Runtime](https://github.com/JetBrains/JetBrainsRuntime/releases) (the JDK that
+ships with IntelliJ IDEA) with one extra flag:
+
+```
+/path/to/jbr/bin/java -XX:+AllowEnhancedClassRedefinition -javaagent:hotbrew-agent.jar ...
+```
+
+HotBrew notices the flag and hands new class files to the JVM as they are.
+
+### Clearing caches after a reload
+
+Hot reload keeps all objects alive, including maps and lists holding results the old code
+computed. Three ways to reset them:
+
+- **`@OnReload` methods** are called after every reload:
+
+  ```java
+  public class PriceCache {
+      private static final Map<String, Price> CACHE = new ConcurrentHashMap<>();
+
+      @OnReload
+      static void clear() { CACHE.clear(); }
+  }
+  ```
+
+  Static methods work in any application class; instance methods work on Spring singleton
+  beans. The method takes no parameters, or a `Set<Class<?>>` of the classes just reloaded.
+  Use `dev.hotbrew.api.OnReload` from the agent jar (scope `provided`), or declare your own
+  annotation named `OnReload` with runtime retention: HotBrew goes by the name, so production
+  code needs no HotBrew dependency.
+- **`reset=com.example.PriceCache;com.example.Lookups`** empties the static maps and collections
+  of the listed classes after every reload, without touching the code.
+- **`resetStatics=true`** empties the static maps and collections of each class that was just
+  reloaded.
+
+Add **`resetTo=null`** to either of the last two to set the fields to `null` instead of emptying
+them, for code that builds a collection on first use (`if (cache == null) cache = load();`).
+`final` fields can't be set to `null` and are emptied as before.
+
+### Resetting lazily filled collections
+
+Many applications fill a collection the first time it is needed:
+
+```java
+private static List<Country> countries;
+
+static List<Country> countries() {
+    if (countries == null) countries = loadCountries();
+    return countries;
+}
+```
+
+After a change to `loadCountries()` the old list is still there. To have all such collections
+loaded again, create a file named `hotbrew.reset` in any directory HotBrew watches:
+
+```
+touch target/classes/hotbrew.reset
+```
+
+```
+[HotBrew] Reset Countries [countries]
+[HotBrew] Reset 1 lazily filled collection in 1 class to null in 0.8 ms
+```
+
+HotBrew sets every lazily filled static map and collection in the application's classes back to
+`null` and removes the file. It needs no configuration and no change to the code, and it does not
+happen on ordinary reloads, so an expensive list is only loaded again when you ask.
+
+A field counts as lazily filled when it is a static, non-final `Map` or `Collection`, the static
+initializer does not assign it, and code in its own class tests it for `null` (including the
+double-checked locking form). Not covered: instance fields, fields with another declared type
+(a holder object, an `Optional`), and on a stock JVM static fields that a reload added.
+
 ## What reloads
 
 | Change | Stock JDK 17+ | JetBrains Runtime with `-XX:+AllowEnhancedClassRedefinition` |
@@ -458,6 +770,8 @@ Agent arguments (`-javaagent:hotbrew.jar=key=value,key=value`) or system propert
 | `watch` | `true` | Watch directories (turn off to drive reloads yourself) |
 | `reset` | none | Classes whose static maps and collections are emptied after every reload, separated by `;` |
 | `resetStatics` | `false` | Empty the static maps and collections of each reloaded class |
+| `resetLazy` | `false` | After every reload, set all lazily filled static maps and collections of the application to `null` (see [Resetting lazily filled collections](#resetting-lazily-filled-collections)) |
+| `resetTo` | `empty` | What `reset` and `resetStatics` leave behind: `empty` collections, or `null` fields (`final` fields are always emptied) |
 
 The agent can also be attached to a running JVM (`Agent-Class`), for example with
 `jcmd <pid> JVMTI.agent_load /path/to/hotbrew-agent.jar`.

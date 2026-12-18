@@ -260,6 +260,92 @@ class ReloadTest {
         assertEquals("v1/1", h.call(), h.drainErr());
     }
 
+    private static final String LAZY_LOOKUPS = """
+            package app;
+            public class Lookups {
+                private static final java.util.List<String> SEEN = new java.util.ArrayList<>();
+                private static java.util.List<String> lazy;
+                static String get() {
+                    String fresh = lazy == null ? "new" : "";
+                    if (lazy == null) lazy = new java.util.ArrayList<>();
+                    lazy.add("x");
+                    SEEN.add("x");
+                    return "/" + lazy.size() + fresh + "/" + SEEN.size();
+                }
+            }
+            """;
+
+    @Test
+    void resetToNullSetsFieldsToNullAndEmptiesFinalOnes() throws Exception {
+        agentArgs = new String[] {"reset=app.Lookups", "resetTo=null"};
+        boot(probe("public Object run() { return \"v1\" + Lookups.get(); }"), "app.Lookups", LAZY_LOOKUPS);
+        assertEquals("v1/1new/1", h.call());
+        assertEquals("v1/2/2", h.call());
+        reload(probe("public Object run() { return \"v2\" + Lookups.get(); }"));
+        assertEquals("v2/1new/1", h.call(), h.drainErr());
+    }
+
+    @Test
+    void resetLeavesFieldsInPlaceByDefault() throws Exception {
+        agentArgs = new String[] {"reset=app.Lookups"};
+        boot(probe("public Object run() { return \"v1\" + Lookups.get(); }"), "app.Lookups", LAZY_LOOKUPS);
+        assertEquals("v1/1new/1", h.call());
+        reload(probe("public Object run() { return \"v2\" + Lookups.get(); }"));
+        assertEquals("v2/1/1", h.call(), h.drainErr());
+    }
+
+    private static final String MIXED_LOOKUPS = """
+            package app;
+            import java.util.*;
+            public class Lookups {
+                private static final List<String> FINAL = new ArrayList<>();
+                private static List<String> eager = new ArrayList<>();
+                private static List<String> assigned;
+                private static List<String> lazy;
+                private static volatile Map<String, String> doubleChecked;
+                static { fill(); }
+                private static void fill() { assigned = new ArrayList<>(); }
+                private static Map<String, String> map() {
+                    Map<String, String> m = doubleChecked;
+                    if (m == null) {
+                        synchronized (Lookups.class) {
+                            m = doubleChecked;
+                            if (m == null) doubleChecked = m = new HashMap<>();
+                        }
+                    }
+                    return m;
+                }
+                static String get() {
+                    if (lazy == null) lazy = new ArrayList<>();
+                    for (Collection<String> c : List.of(FINAL, eager, assigned, lazy)) c.add("x");
+                    map().put("k" + map().size(), "v");
+                    return lazy.size() + "," + map().size() + "/" + FINAL.size() + "," + eager.size() + "," + assigned.size();
+                }
+            }
+            """;
+
+    @Test
+    void resetLazySetsLazyCollectionsToNull() throws Exception {
+        agentArgs = new String[] {"resetLazy=true"};
+        boot(probe("public Object run() { return \"v1 \" + Lookups.get(); }"), "app.Lookups", MIXED_LOOKUPS);
+        assertEquals("v1 1,1/1,1,1", h.call());
+        assertEquals("v1 2,2/2,2,2", h.call());
+        // Lookups itself is not reloaded; only its fields that started as null and are tested for it start over
+        reload(probe("public Object run() { return \"v2 \" + Lookups.get(); }"));
+        assertEquals("v2 1,1/3,3,3", h.call(), h.drainErr());
+        assertTrue(h.drainErr().contains("Reset 2 lazily filled collections in 1 class"), h.drainErr());
+        reload(probe("public Object run() { return \"v3 \" + Lookups.get(); }"));
+        assertEquals("v3 1,1/4,4,4", h.call(), h.drainErr());
+    }
+
+    @Test
+    void lazyCollectionsSurviveByDefault() throws Exception {
+        boot(probe("public Object run() { return \"v1 \" + Lookups.get(); }"), "app.Lookups", MIXED_LOOKUPS);
+        assertEquals("v1 1,1/1,1,1", h.call());
+        reload(probe("public Object run() { return \"v2 \" + Lookups.get(); }"));
+        assertEquals("v2 2,2/2,2,2", h.call(), h.drainErr());
+    }
+
     @Test
     void onReloadMethodsAreCalled() throws Exception {
         String own = "package app; @java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME) public @interface OnReload { }";
