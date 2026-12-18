@@ -23,7 +23,7 @@ It replaces Tomcat's own context reload: classes change in place, the web applic
 running, and sessions, the servlet context and open connections stay as they are.
 
 To see it working before you set up your own project, run the [sample application](sample/README.md):
-a small servlet application on Tomcat in Docker, with three changes to try.
+a small servlet application on Tomcat in Docker, with five things to try, including a cache reset.
 
 ### Standalone Tomcat, step by step
 

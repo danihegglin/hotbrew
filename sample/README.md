@@ -99,7 +99,76 @@ public class TimeServlet extends HttpServlet {
 Run `mvn compile`. The Docker terminal prints `[HotBrew] Tomcat: registered TimeServlet, mapped /time`,
 and http://localhost:8080/sample/time works.
 
-## Try 4: a collection filled on the first page load
+## Try 4: reset a cache
+
+Applications keep calculated results in maps and lists. A hot reload keeps all objects alive,
+those collections too, so they still hold what the old code calculated. HotBrew can empty them
+after a reload.
+
+Open http://localhost:8080/sample/prices:
+
+```
+From the cache that is reset on reload:
+  coffee  3.00  (calculated at 23:09:20)
+  tea     2.50  (calculated at 23:09:20)
+  cake    4.20  (calculated at 23:09:20)
+
+From a cache that is never reset:
+  coffee  3.00  (calculated at 23:09:20)
+  tea     2.50  (calculated at 23:09:20)
+  cake    4.20  (calculated at 23:09:20)
+```
+
+Refresh: the times stay the same, because the prices come out of two maps in `Prices.java`.
+
+Now change the calculation in `src/main/java/sample/Prices.java` to add 10 percent:
+
+```java
+        int total = cents + cents / 10;
+```
+
+Run `mvn compile` and refresh:
+
+```
+From the cache that is reset on reload:
+  coffee  3.30  (calculated at 23:09:25)
+  tea     2.75  (calculated at 23:09:25)
+  cake    4.62  (calculated at 23:09:25)
+
+From a cache that is never reset:
+  coffee  3.00  (calculated at 23:09:20)
+  tea     2.50  (calculated at 23:09:20)
+  cake    4.20  (calculated at 23:09:20)
+```
+
+The first block has new prices, the second still shows the old ones. The difference is this
+method in `Prices.java`, which HotBrew calls after every reload:
+
+```java
+    @OnReload
+    static void clearCache() {
+        CACHE.clear();
+    }
+```
+
+`@OnReload` is declared in the sample itself (`OnReload.java`): HotBrew recognises any annotation
+with that name, so your application needs no HotBrew dependency. The method has to be `static`,
+and it has to exist when the class is first loaded: on a standard JVM, an `@OnReload` method you
+add while the application runs is only picked up after a restart.
+
+**Without touching the code.** HotBrew can also empty the static maps and collections of classes
+you name. In `compose.yaml`, change the agent line to:
+
+```yaml
+      CATALINA_OPTS: "-javaagent:/hotbrew-agent.jar=resetLazy=true,reset=sample.Prices"
+```
+
+Restart with `docker compose up`, change the calculation again and compile. The Docker terminal
+prints `[HotBrew] Cleared Prices [CACHE, NEVER_RESET]`, and both blocks show new prices. Several
+classes are separated with `;`. With `resetStatics=true` instead, HotBrew empties the static
+collections of whichever classes were just reloaded.
+
+## Try 5: a collection filled on the first page load
 
 The last line of the page comes from `src/main/java/sample/Languages.java`. Its list starts as
 `null` and is filled the first time a page asks for it:
