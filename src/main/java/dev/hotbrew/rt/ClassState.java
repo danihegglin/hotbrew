@@ -47,6 +47,39 @@ public final class ClassState {
         currentMethods = Set.copyOf(current);
     }
     public volatile int version;
+
+    /** What {@link #install} and a version bump change, kept so a failed redefinition can be undone. */
+    public static final class Saved {
+        private final Class<?> companion;
+        private final Map<String, Boolean> companionMethods;
+        private final Set<String> currentMethods;
+        private final Map<String, Class<?>> retiredMethods;
+        private final Map<String, Boolean> retiredStatic;
+        private final int version;
+
+        private Saved(ClassState s) {
+            companion = s.companion;
+            companionMethods = s.companionMethods;
+            currentMethods = s.currentMethods;
+            retiredMethods = Map.copyOf(s.retiredMethods);
+            retiredStatic = Map.copyOf(s.retiredStatic);
+            version = s.version;
+        }
+    }
+
+    public Saved save() { return new Saved(this); }
+
+    /** Back to a saved state: the JVM kept the previous version of the class, so its members apply again. */
+    public void restore(Saved saved) {
+        companion = saved.companion;
+        companionMethods = saved.companionMethods;
+        currentMethods = saved.currentMethods;
+        retiredMethods.clear();
+        retiredMethods.putAll(saved.retiredMethods);
+        retiredStatic.clear();
+        retiredStatic.putAll(saved.retiredStatic);
+        version = saved.version;
+    }
     /** Fields added after load, by key "name desc". Never removed so old code keeps working. */
     public final Map<String, FieldSlot> addedFields = new ConcurrentHashMap<>();
     /** Keys of added static fields whose initializer already ran. */

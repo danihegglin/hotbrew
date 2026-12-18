@@ -225,7 +225,7 @@ Press Ctrl+C in the Docker terminal, then `docker compose down`.
   `sudo rm -rf target ../target`), and start again from step 1.
 - **Nothing is reloaded after `mvn compile`:** on Windows, the repository has to be inside the
   WSL 2 file system, not on a drive such as `C:\`. See "Tomcat in Docker" in the main README.
-- **Port 8080 is taken:** change `"8080:8080"` in `compose.yaml` to, for example, `"8081:8080"`
+- **Port 8080 is taken:** change `"127.0.0.1:8080:8080"` in `compose.yaml` to, for example, `"127.0.0.1:8081:8080"`
   and use that port in the browser.
 - **You build from an IDE instead of Maven:** that works as long as the IDE writes its class
   files to `sample/target/classes`, which is the default for a Maven project.

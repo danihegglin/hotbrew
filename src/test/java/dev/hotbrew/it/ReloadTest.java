@@ -4,6 +4,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -344,6 +346,25 @@ class ReloadTest {
         assertEquals("v1 1,1/1,1,1", h.call());
         reload(probe("public Object run() { return \"v2 \" + Lookups.get(); }"));
         assertEquals("v2 2,2/2,2,2", h.call(), h.drainErr());
+    }
+
+    @Test
+    void watchingResumesAfterTheClassDirectoryIsDeleted() throws Exception {
+        boot(probe("public Object run() { return \"v0\"; }"));
+        // the watcher starts in the background: a first reload shows that it is up
+        assertTrue(reload(probe("public Object run() { return \"v1\"; }")).contains("Reloaded"));
+        assertEquals("v1", h.call());
+        // what a clean build does: the directory goes away and comes back as a new one
+        try (var files = Files.walk(h.classes)) {
+            for (Path p : files.sorted(java.util.Comparator.reverseOrder()).toList()) Files.delete(p);
+        }
+        Thread.sleep(500);
+        Files.createDirectories(h.classes);
+        assertTrue(reload(probe("public Object run() { return \"v2\"; }")).contains("Reloaded"));
+        assertEquals("v2", h.call(), h.drainErr());
+        // and it is watched like before, not only read once
+        assertTrue(reload(probe("public Object run() { return \"v3\"; }")).contains("Reloaded"));
+        assertEquals("v3", h.call(), h.drainErr());
     }
 
     @Test

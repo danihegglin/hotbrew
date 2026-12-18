@@ -97,20 +97,8 @@ public final class Main {
 
     /** JetBrains Runtime (and DCEVM builds) can add/remove members natively when this flag is on. */
     static boolean enhancedRedefinitionEnabled(Instrumentation inst) {
-        try {
-            // cheap path: the VM's own argument list, without starting JMX
-            Module base = Object.class.getModule();
-            inst.redefineModule(base, Set.of(), Map.of("jdk.internal.misc", Set.of(Main.class.getModule())),
-                    Map.of(), Set.of(), Map.of());
-            Class<?> vm = Class.forName("jdk.internal.misc.VM");
-            String[] vmArgs = (String[]) vm.getMethod("getRuntimeArguments").invoke(null);
-            for (String a : vmArgs) {
-                if (a.equals("-XX:+AllowEnhancedClassRedefinition")) return true;
-            }
-            if (!System.getProperty("java.vm.vendor", "").contains("JetBrains")) return false;
-        } catch (Throwable ignored) {
-            // fall back to the management API
-        }
+        // Asked through the management API. Reading the VM's argument list directly would be
+        // cheaper, but needs jdk.internal.misc exported to every class on the class path.
         try {
             Class<?> beanType = Class.forName("com.sun.management.HotSpotDiagnosticMXBean");
             Object bean = ManagementFactory.getPlatformMXBean((Class) beanType);

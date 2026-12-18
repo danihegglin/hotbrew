@@ -46,21 +46,58 @@ public final class HibernatePlugin implements ReloadListener {
                 if (!changed && added.isEmpty()) continue;
                 registerManagedTypes(bean, added);
                 long t0 = System.nanoTime();
-                // close first: with hbm2ddl create-drop, closing afterwards would drop the new schema
                 Object old = Reflect.call(bean, "getNativeEntityManagerFactory");
-                if (old != null) {
+                if (dropsSchemaOnClose(old)) {
+                    // closing after the rebuild would drop the schema the new factory just created,
+                    // so the old one has to go first: if the rebuild fails there is no factory left
+                    close(old);
                     try {
-                        Reflect.call(old, "close");
+                        Reflect.call(bean, "afterPropertiesSet");
                     } catch (RuntimeException e) {
-                        // already closed
+                        System.err.println("[HotBrew] Hibernate: the entity manager factory could not be rebuilt and the"
+                                + " previous one is closed (create-drop): persistence is unavailable until a later reload"
+                                + " succeeds. " + e);
+                        continue;
                     }
+                } else {
+                    // the bean only switches to the new factory once it is built: a mapping that
+                    // does not work leaves the previous factory in place and serving
+                    try {
+                        Reflect.call(bean, "afterPropertiesSet");
+                    } catch (RuntimeException e) {
+                        System.err.println("[HotBrew] Hibernate: the entity manager factory could not be rebuilt,"
+                                + " the previous one stays in use: " + e);
+                        continue;
+                    }
+                    close(old);
                 }
-                Reflect.call(bean, "afterPropertiesSet");
                 System.err.println("[HotBrew] Hibernate: rebuilt the entity manager factory in "
                         + (System.nanoTime() - t0) / 1_000_000 + " ms" + (added.isEmpty() ? "" : ", new: " + added));
             } catch (Throwable t) {
                 System.err.println("[HotBrew] Hibernate: cannot rebuild the entity manager factory: " + t);
             }
+        }
+    }
+
+    private static void close(Object factory) {
+        if (factory == null) return;
+        try {
+            Reflect.call(factory, "close");
+        } catch (RuntimeException e) {
+            // already closed
+        }
+    }
+
+    /** True for hbm2ddl create-drop, and when the setting cannot be read. */
+    private static boolean dropsSchemaOnClose(Object factory) {
+        if (factory == null) return false;
+        try {
+            Object props = Reflect.call(factory, "getProperties");
+            if (!(props instanceof java.util.Map<?, ?> m)) return true;
+            Object auto = m.get("hibernate.hbm2ddl.auto");
+            return auto != null && "create-drop".equalsIgnoreCase(String.valueOf(auto).trim());
+        } catch (RuntimeException e) {
+            return true;
         }
     }
 

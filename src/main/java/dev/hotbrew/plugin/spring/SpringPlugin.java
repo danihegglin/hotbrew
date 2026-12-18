@@ -4,8 +4,12 @@ import dev.hotbrew.agent.ReloadListener;
 import dev.hotbrew.agent.Shapes;
 import dev.hotbrew.plugin.Reflect;
 import dev.hotbrew.rt.Hooks;
+import dev.hotbrew.rt.Registry;
 
 import java.lang.instrument.Instrumentation;
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -25,6 +29,31 @@ public final class SpringPlugin implements ReloadListener {
             "org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping",
             "org.springframework.web.reactive.result.method.annotation.RequestMappingHandlerMapping",
     };
+
+    public SpringPlugin() {
+        Registry.RECEIVERS.add(SpringPlugin::targetOfProxy);
+    }
+
+    /**
+     * For a class-based Spring proxy: a handle from the proxy to its target. A method that a reload
+     * adds to a bean is not overridden by the proxy class made earlier, and the proxy object itself
+     * has no injected fields, so the method has to run on the target. The proxy's advice
+     * (transactions, security) does not apply to such a call.
+     */
+    private static MethodHandle targetOfProxy(Class<?> c) {
+        if (!c.getName().contains("$$")) return null;
+        Class<?> advised = Reflect.load(c.getClassLoader(), "org.springframework.aop.framework.Advised");
+        Class<?> source = Reflect.load(c.getClassLoader(), "org.springframework.aop.TargetSource");
+        if (advised == null || source == null || !advised.isAssignableFrom(c)) return null;
+        try {
+            MethodHandles.Lookup l = MethodHandles.publicLookup();
+            MethodHandle getSource = l.findVirtual(advised, "getTargetSource", MethodType.methodType(source));
+            MethodHandle getTarget = l.findVirtual(source, "getTarget", MethodType.methodType(Object.class));
+            return MethodHandles.filterReturnValue(getSource, getTarget).asType(MethodType.methodType(Object.class, Object.class));
+        } catch (ReflectiveOperationException e) {
+            return null;
+        }
+    }
 
     @Override
     public void reloaded(Set<Class<?>> reloaded, List<String> newClasses, Instrumentation inst) {
@@ -52,7 +81,7 @@ public final class SpringPlugin implements ReloadListener {
         clearCaches(cl, bf);
 
         // new beans first: changed beans may now depend on them
-        List<String> added = registerNewComponents(cl, bf, newClasses);
+        List<String> added = registerNewComponents(ctx, cl, bf, newClasses);
         Set<String> changed = new LinkedHashSet<>();
         Set<Class<?>> onReload = reloaded.isEmpty() ? Set.of() : Shapes.onReloadClasses();
         // beans whose injection failed earlier get another go: the class they were waiting for
@@ -219,16 +248,18 @@ public final class SpringPlugin implements ReloadListener {
 
     // ---------------------------------------------------------------- new components
 
-    private List<String> registerNewComponents(ClassLoader cl, Object bf, List<String> newClasses) {
+    private List<String> registerNewComponents(Object ctx, ClassLoader cl, Object bf, List<String> newClasses) {
         List<String> added = new ArrayList<>();
         if (newClasses.isEmpty()) return added;
         Class<?> component = Reflect.load(cl, "org.springframework.stereotype.Component");
         Class<?> aeu = Reflect.load(cl, "org.springframework.core.annotation.AnnotatedElementUtils");
         Class<?> defType = Reflect.load(cl, "org.springframework.beans.factory.annotation.AnnotatedGenericBeanDefinition");
-        Class<?> acu = Reflect.load(cl, "org.springframework.context.annotation.AnnotationConfigUtils");
+        Class<?> readerType = Reflect.load(cl, "org.springframework.context.annotation.AnnotatedBeanDefinitionReader");
         Class<?> namer = Reflect.load(cl, "org.springframework.context.annotation.AnnotationBeanNameGenerator");
-        if (component == null || aeu == null || defType == null || namer == null) return added;
+        if (component == null || aeu == null || defType == null || readerType == null || namer == null) return added;
         Set<String> roots = scanRoots(cl, bf, aeu);
+        // Spring's own reader, so that @Profile and @Conditional decide as they would at start-up
+        Object reader = Reflect.newInstance(readerType, bf, Reflect.call(ctx, "getEnvironment"));
         List<String> defined = new ArrayList<>();
         for (String cn : newClasses) {
             if (!inRoots(cn, roots)) continue;
@@ -237,11 +268,11 @@ public final class SpringPlugin implements ReloadListener {
                     || (c.isMemberClass() && !Modifier.isStatic(c.getModifiers()))) continue;
             if (!Boolean.TRUE.equals(Reflect.callStatic(aeu, "hasAnnotation", c, component))) continue;
             Object def = Reflect.newInstance(defType, c);
-            if (acu != null) Reflect.callStatic(acu, "processCommonDefinitionAnnotations", def);
             String name = (String) Reflect.call(Reflect.staticField(namer, "INSTANCE"), "generateBeanName", def, bf);
             if (Boolean.TRUE.equals(Reflect.call(bf, "containsBeanDefinition", name))) continue;
-            Reflect.call(bf, "registerBeanDefinition", name, def);
-            defined.add(name);
+            Reflect.call(reader, "registerBean", c);
+            // not there: a condition or profile on the class excludes it
+            if (Boolean.TRUE.equals(Reflect.call(bf, "containsBeanDefinition", name))) defined.add(name);
         }
         // define everything first: new beans may depend on each other
         for (String name : defined) {
@@ -255,7 +286,11 @@ public final class SpringPlugin implements ReloadListener {
         return added;
     }
 
-    /** Packages component scanning covers: those of @SpringBootApplication / @ComponentScan classes. */
+    /**
+     * Packages component scanning covers: the base packages of @SpringBootApplication /
+     * @ComponentScan classes, or the class's own package when it names none. Scan filters are not
+     * evaluated.
+     */
     private static Set<String> scanRoots(ClassLoader cl, Object bf, Class<?> aeu) {
         Set<String> roots = new LinkedHashSet<>();
         Class<?> scan = Reflect.load(cl, "org.springframework.context.annotation.ComponentScan");
@@ -269,9 +304,19 @@ public final class SpringPlugin implements ReloadListener {
             }
             if (!(t instanceof Class<?> type)) continue;
             type = userClass(type);
-            if (Boolean.TRUE.equals(Reflect.callStatic(aeu, "hasAnnotation", type, scan))) {
-                roots.add(type.getPackageName());
+            if (!Boolean.TRUE.equals(Reflect.callStatic(aeu, "hasAnnotation", type, scan))) continue;
+            int before = roots.size();
+            try {
+                // merged, so scanBasePackages of @SpringBootApplication and "value" count too
+                Object a = Reflect.callStatic(aeu, "findMergedAnnotation", type, scan);
+                if (a != null) {
+                    for (String p : (String[]) Reflect.call(a, "basePackages")) if (!p.isBlank()) roots.add(p.trim());
+                    for (Class<?> k : (Class<?>[]) Reflect.call(a, "basePackageClasses")) roots.add(k.getPackageName());
+                }
+            } catch (RuntimeException e) {
+                // an unusual Spring version: fall back to the class's package
             }
+            if (roots.size() == before) roots.add(type.getPackageName());
         }
         return roots;
     }
@@ -284,7 +329,7 @@ public final class SpringPlugin implements ReloadListener {
     // ---------------------------------------------------------------- request mappings
 
     private static boolean bridgeOf(Class<?> bridge, Set<Class<?>> reloaded) {
-        for (Class<?> c : reloaded) if (bridge.getName().startsWith(c.getName() + "$$HBBridge$")) return true;
+        for (Class<?> c : reloaded) if (bridge.getName().startsWith(c.getName() + Shapes.BRIDGE_MARK)) return true;
         return false;
     }
 
@@ -295,7 +340,7 @@ public final class SpringPlugin implements ReloadListener {
         Object target = unwrap(bean, cl);
         Class<?> bridge = Shapes.bridge(userClass(target.getClass()));
         if (bridge == null) return 0;
-        Object handler = Reflect.newInstance(bridge, target);
+        Object handler = advised(cl, bf, Reflect.newInstance(bridge, target), beanName + ".hotbrew");
         int n = 0;
         for (java.lang.reflect.Method m : bridge.getDeclaredMethods()) {
             if (m.isSynthetic()) continue;
@@ -305,6 +350,29 @@ public final class SpringPlugin implements ReloadListener {
             n++;
         }
         return n;
+    }
+
+    /**
+     * Runs an object through the context's proxy creators, as a bean would be after initialization.
+     * The bridge carries the annotations of the methods it stands for, so advice declared on a new
+     * handler method (@PreAuthorize, @Transactional, @Validated) applies to calls through it.
+     */
+    private static Object advised(ClassLoader cl, Object bf, Object handler, String name) {
+        Class<?> proxying = Reflect.load(cl, "org.springframework.aop.framework.ProxyProcessorSupport");
+        if (proxying == null) return handler;
+        Object bpps = Reflect.call(bf, "getBeanPostProcessors");
+        if (!(bpps instanceof List<?> list)) return handler;
+        for (Object bpp : list) {
+            if (!proxying.isInstance(bpp)) continue;
+            try {
+                Object wrapped = Reflect.call(bpp, "postProcessAfterInitialization", handler, name);
+                if (wrapped != null) handler = wrapped;
+            } catch (RuntimeException e) {
+                System.err.println("[HotBrew] Spring: cannot apply " + bpp.getClass().getSimpleName()
+                        + " to new handler methods of " + name + ": " + rootMessage(e));
+            }
+        }
+        return handler;
     }
 
     @SuppressWarnings("unchecked")

@@ -120,6 +120,9 @@ final class Structural {
             }
         }
 
+        // The bookkeeping has to be in place before the JVM takes the new code, which links against
+        // it from its first call. Should the JVM then refuse a class, that class is put back.
+        Map<Class<?>, ClassState.Saved> before = new HashMap<>();
         Map<Class<?>, byte[]> hosts = new LinkedHashMap<>();
         for (Map.Entry<Class<?>, Rewriter.Output> e : outputs.entrySet()) {
             Class<?> c = e.getKey();
@@ -128,6 +131,7 @@ final class Structural {
             Analysis a = analyses.get(c);
             ClassState st = Registry.get(c);
             Class<?> k = companions.get(c);
+            before.put(c, st.save());
             st.install(k, o.companionMethods, o.currentMethods);
             for (FieldNode f : a.addedFields.values()) {
                 boolean isStatic = (f.access & Opcodes.ACC_STATIC) != 0;
@@ -154,6 +158,13 @@ final class Structural {
         Registry.invalidate();
 
         Set<Class<?>> done = engine.redefineRaw(hosts, failed);
+        boolean undone = false;
+        for (Map.Entry<Class<?>, ClassState.Saved> e : before.entrySet()) {
+            if (done.contains(e.getKey())) continue;
+            Registry.get(e.getKey()).restore(e.getValue());
+            undone = true;
+        }
+        if (undone) Registry.invalidate(); // call sites linked in between point at the refused version
         for (Class<?> c : done) latest.put(c, analyses.get(c).next);
 
         for (Class<?> c : done) {
