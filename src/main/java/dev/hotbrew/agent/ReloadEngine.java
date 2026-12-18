@@ -215,16 +215,78 @@ public final class ReloadEngine {
     private void resetState(Set<Class<?>> done) {
         if (done.isEmpty()) return;
         if (config.resetStatics) {
-            for (Class<?> c : done) report(c, Resets.clearStatics(c));
+            for (Class<?> c : done) report(c, Resets.clearStatics(c, config.resetToNull));
         }
         if (!config.reset.isEmpty()) {
             for (Class<?> c : inst.getAllLoadedClasses()) {
-                if (config.reset.contains(c.getName())) report(c, Resets.clearStatics(c));
+                if (config.reset.contains(c.getName())) report(c, Resets.clearStatics(c, config.resetToNull));
             }
         }
+        if (config.resetLazy) resetLazy();
         int called = 0;
         for (Class<?> c : onReloadLoaded()) called += Resets.callOnReload(c, null, done);
         if (called > 0) Log.debug("called " + called + " @OnReload method(s)");
+    }
+
+    /**
+     * Sets every lazily filled static map and collection of the application back to null, so
+     * each is loaded again on its next use: all of them, in every loaded application class, not
+     * only in the classes just reloaded. Returns how many fields were reset.
+     */
+    public synchronized int resetLazy() {
+        long t0 = System.nanoTime();
+        int fields = 0;
+        int classes = 0;
+        for (Class<?> c : loadedAppClasses()) {
+            Map<String, java.lang.reflect.Field> candidates = Lazy.candidates(c);
+            if (candidates.isEmpty()) continue;
+            byte[] bytes = classFile(c);
+            if (bytes == null) continue;
+            List<String> done;
+            try {
+                done = Lazy.reset(c, candidates, bytes);
+            } catch (Throwable t) {
+                Log.error("cannot look for lazily filled collections in " + c.getName(), t);
+                continue;
+            }
+            if (done.isEmpty()) continue;
+            fields += done.size();
+            classes++;
+            Log.info("Reset " + c.getSimpleName() + " " + done);
+        }
+        double ms = Math.round((System.nanoTime() - t0) / 1e5) / 10.0;
+        if (fields == 0) Log.debug("no lazily filled collections to reset");
+        else Log.info("Reset " + fields + (fields == 1 ? " lazily filled collection" : " lazily filled collections")
+                + " in " + classes + (classes == 1 ? " class" : " classes") + " to null in " + ms + " ms");
+        return fields;
+    }
+
+    private Set<Class<?>> loadedAppClasses() {
+        Set<Class<?>> out = new LinkedHashSet<>();
+        if (lateAttach) {
+            // classes loaded before the agent were never recorded
+            for (Class<?> c : inst.getAllLoadedClasses()) {
+                if (c.isArray() || c.isPrimitive() || c.getClassLoader() == null) continue;
+                try {
+                    if (apps.isApp(c.getProtectionDomain())) out.add(c);
+                } catch (Throwable ignored) {
+                    // not ours to ask
+                }
+            }
+        }
+        for (String n : loaders.keySet()) out.addAll(findLoaded(n));
+        return out;
+    }
+
+    /** The class file a loaded class would be read from now. */
+    private static byte[] classFile(Class<?> c) {
+        ClassLoader l = c.getClassLoader();
+        if (l == null) return null;
+        try (java.io.InputStream in = l.getResourceAsStream(c.getName().replace('.', '/') + ".class")) {
+            return in == null ? null : in.readAllBytes();
+        } catch (IOException e) {
+            return null;
+        }
     }
 
     private static void report(Class<?> c, List<String> cleared) {

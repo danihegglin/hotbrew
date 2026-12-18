@@ -54,8 +54,13 @@ public final class Resets {
         return n;
     }
 
-    /** Empties the static maps and collections of a class. Returns the names of the fields cleared. */
-    static List<String> clearStatics(Class<?> c) {
+    /**
+     * Resets the static maps and collections of a class. They are emptied, or with {@code toNull}
+     * the fields are set to null, so code that fills them on first use starts over. Final fields
+     * cannot be set and are emptied either way. Returns the names of the fields reset, with
+     * {@code =null} after those set to null.
+     */
+    static List<String> clearStatics(Class<?> c, boolean toNull) {
         List<String> cleared = new ArrayList<>();
         Field[] fields;
         try {
@@ -69,6 +74,13 @@ public final class Resets {
             try {
                 f.setAccessible(true);
                 Object v = f.get(null);
+                if (toNull && !Modifier.isFinal(f.getModifiers())) {
+                    if (v != null) {
+                        f.set(null, null);
+                        cleared.add(f.getName() + "=null");
+                    }
+                    continue;
+                }
                 if (v instanceof Map<?, ?> m && !m.isEmpty()) {
                     m.clear();
                     cleared.add(f.getName());

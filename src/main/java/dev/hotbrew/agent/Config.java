@@ -25,6 +25,10 @@ final class Config {
     final List<String> reset;
     /** Empty the static maps and collections of each class that was just reloaded. */
     final boolean resetStatics;
+    /** What a reset leaves behind: false empties the collection, true sets the field to null. */
+    final boolean resetToNull;
+    /** After every reload, set all lazily filled static maps and collections of the application to null. */
+    final boolean resetLazy;
 
     private Config(Map<String, String> m) {
         String d = m.getOrDefault("dirs", "");
@@ -45,11 +49,17 @@ final class Config {
         for (String c : m.getOrDefault("reset", "").split("[;:]")) if (!c.isBlank()) r.add(c.trim());
         this.reset = List.copyOf(r);
         this.resetStatics = Boolean.parseBoolean(m.getOrDefault("resetStatics", "false"));
+        String to = m.getOrDefault("resetTo", "empty");
+        if (!to.equals("empty") && !to.equals("null")) {
+            throw new IllegalArgumentException("resetTo must be empty or null, not " + to);
+        }
+        this.resetToNull = to.equals("null");
+        this.resetLazy = Boolean.parseBoolean(m.getOrDefault("resetLazy", "false"));
     }
 
     static Config parse(String agentArgs) {
         Map<String, String> m = new LinkedHashMap<>();
-        for (String key : new String[] {"dirs", "quietMillis", "verbose", "objectStubs", "mode", "watch", "reset", "resetStatics"}) {
+        for (String key : new String[] {"dirs", "quietMillis", "verbose", "objectStubs", "mode", "watch", "reset", "resetStatics", "resetTo", "resetLazy"}) {
             String v = System.getProperty("hotbrew." + key);
             if (v != null) m.put(key, v);
         }

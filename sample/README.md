@@ -26,6 +26,7 @@ Then open http://localhost:8080/sample/hello. You see:
 Hello world!
 
 Servlet started at 16:08:06, request number 1
+Greetings [Hello, Hallo, Bonjour], loaded at 16:08:06
 ```
 
 Refresh a few times. The request number counts up. Keep an eye on that line: after a reload the
@@ -97,6 +98,51 @@ public class TimeServlet extends HttpServlet {
 
 Run `mvn compile`. The Docker terminal prints `[HotBrew] Tomcat: registered TimeServlet, mapped /time`,
 and http://localhost:8080/sample/time works.
+
+## Try 4: a collection filled on the first page load
+
+The last line of the page comes from `src/main/java/sample/Languages.java`. Its list starts as
+`null` and is filled the first time a page asks for it:
+
+```java
+    private static List<String> greetings;
+
+    public static synchronized List<String> greetings() {
+        if (greetings == null) {
+            greetings = load();
+            ...
+```
+
+A reload keeps all objects, so on its own it would keep the filled list too, and a change to
+`load()` would never show. That is why `compose.yaml` starts the agent with a flag:
+
+```
+-javaagent:/hotbrew-agent.jar=resetLazy=true
+```
+
+With it, HotBrew sets every collection of this kind back to `null` after each reload. It finds
+them on its own: static collections that start as `null` and are tested for `null`. Nothing
+names `Languages`.
+
+Add a line to `load()`:
+
+```java
+        list.add("Ciao");
+```
+
+Run `mvn compile`. The Docker terminal prints:
+
+```
+[HotBrew] Reloaded 1 class in ... ms
+[HotBrew] Reset Languages [greetings]
+[HotBrew] Reset 1 lazily filled collection in 1 class to null in ... ms
+```
+
+Refresh: the list includes `Ciao` and the "loaded at" time is new, while the servlet's start time
+and request counter are the ones from before.
+
+The reset covers all such collections after every reload, whichever class changed, so the list
+is also loaded again after an edit to `Greeter`.
 
 ## Stop it
 

@@ -6,7 +6,9 @@ services:
     ports:
       - "8080:8080"
     environment:
-      CATALINA_OPTS: "-javaagent:/hotbrew-agent.jar"
+      # resetLazy: after every reload, set collections that are filled on first use back to null,
+      # so that the next page load fills them again (README.md, "Try 4")
+      CATALINA_OPTS: "-javaagent:/hotbrew-agent.jar=resetLazy=true"
     volumes:
       # the agent, built in the repository root
       - ../target/hotbrew-agent-0.1.0-SNAPSHOT.jar:/hotbrew-agent.jar:ro
