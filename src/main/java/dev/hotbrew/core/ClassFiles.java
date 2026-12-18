@@ -74,6 +74,31 @@ public final class ClassFiles {
         return false;
     }
 
+    /** True when the constant pool holds one of the given strings, such as the name of a member. */
+    public static boolean mentionsAny(byte[] b, java.util.Set<String> names) {
+        try {
+            int n = u2(b, 8);
+            int p = 10;
+            for (int i = 1; i < n; i++) {
+                switch (b[p] & 0xFF) {
+                    case 1 -> {
+                        int len = u2(b, p + 1);
+                        if (names.contains(new String(b, p + 3, len, java.nio.charset.StandardCharsets.UTF_8))) return true;
+                        p += 3 + len;
+                    }
+                    case 3, 4, 9, 10, 11, 12, 17, 18 -> p += 5;
+                    case 5, 6 -> { p += 9; i++; }
+                    case 7, 8, 16, 19, 20 -> p += 3;
+                    case 15 -> p += 4;
+                    default -> { return false; }
+                }
+            }
+        } catch (RuntimeException e) {
+            // malformed: not ours to judge
+        }
+        return false;
+    }
+
     private static int attributes(byte[] b, int p) {
         int count = u2(b, p);
         p += 2;

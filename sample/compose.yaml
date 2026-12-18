@@ -4,7 +4,8 @@ services:
   tomcat:
     image: tomcat:11.0-jdk21
     ports:
-      - "8080:8080"
+      # this machine only: the agent loads whatever is compiled into the folders below
+      - "127.0.0.1:8080:8080"
     environment:
       # resetLazy: after every reload, set collections that are filled on first use back to null,
       # so that the next page load fills them again (README.md, "Try 5")
@@ -13,6 +14,6 @@ services:
       # the agent, built in the repository root
       - ../target/hotbrew-agent-0.1.0-SNAPSHOT.jar:/hotbrew-agent.jar:ro
       # the exploded web application
-      - ./target/sample:/usr/local/tomcat/webapps/sample
+      - ./target/sample:/usr/local/tomcat/webapps/sample:ro
       # the compiler's output directory, so that a plain "mvn compile" is enough to reload
-      - ./target/classes:/usr/local/tomcat/webapps/sample/WEB-INF/classes
+      - ./target/classes:/usr/local/tomcat/webapps/sample/WEB-INF/classes:ro

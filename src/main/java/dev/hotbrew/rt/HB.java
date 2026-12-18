@@ -330,7 +330,11 @@ public final class HB {
                                                   Class<?> start) throws ReflectiveOperationException {
             for (Class<?> x = start; x != null; x = x.getSuperclass()) {
                 MethodHandle h = declaredVirtual(caller, x, name, mt, key);
-                if (h != null) return h;
+                if (h == null) continue;
+                // an added method inherited by a generated subclass runs on the object that stands behind it
+                ClassState st = x == start ? null : Registry.get(x);
+                boolean added = st != null && Boolean.FALSE.equals(st.companionMethods.get(key));
+                return added ? Registry.forReceiver(start, h) : h;
             }
             // default methods added to reloaded interfaces
             Set<Class<?>> seen = new HashSet<>();

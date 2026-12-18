@@ -45,8 +45,6 @@ public final class ReloadEngine {
     private volatile boolean enhanced;
     private volatile boolean modeKnown;
     final Transformer transformer;
-    private Method findLoadedClass;
-    private boolean findLoadedClassTried;
 
     private final Map<String, List<WeakReference<ClassLoader>>> loaders = new ConcurrentHashMap<>();
     private final Map<String, Long> hashes = new ConcurrentHashMap<>();
@@ -109,6 +107,8 @@ public final class ReloadEngine {
             List<WeakReference<ClassLoader>> prev = loaders.putIfAbsent(name, l);
             if (prev != null) l = prev;
         }
+        // web applications that restart leave dead loaders behind
+        if (!l.isEmpty()) l.removeIf(r -> r.get() == null);
         l.add(new WeakReference<>(loader));
         hashes.putIfAbsent(name, crc(bytes));
     }
@@ -141,6 +141,15 @@ public final class ReloadEngine {
      *                the application happened to load them before this batch was processed
      */
     synchronized Result reload(Collection<Path> files, Set<Path> created) {
+        forgetDefined();
+        try {
+            return reloadBatch(files, created);
+        } finally {
+            forgetDefined();
+        }
+    }
+
+    private Result reloadBatch(Collection<Path> files, Set<Path> created) {
         decideMode();
         long t0 = System.nanoTime();
         Map<Class<?>, byte[]> targets = new LinkedHashMap<>();
@@ -149,6 +158,7 @@ public final class ReloadEngine {
         for (Path file : files) {
             String name = apps.classNameOf(file);
             if (name == null) continue;
+            edited.add(name);
             byte[] bytes = readStable(file);
             if (bytes == null) continue;
             long h = crc(bytes);
@@ -182,7 +192,9 @@ public final class ReloadEngine {
             done = targets.keySet();
         } else {
             structural = true;
-            done = structural().redefine(targets, failed);
+            Set<String> known = addedMembers();
+            done = new LinkedHashSet<>(structural().redefine(targets, failed));
+            done.addAll(relinkEarlierCallers(known, targets, newHashes, failed));
         }
         for (Class<?> c : done) {
             String n = c.getName().replace('.', '/');
@@ -197,6 +209,44 @@ public final class ReloadEngine {
             fire(new LinkedHashSet<>(done), fresh);
         }
         return new Result(done.size(), fresh.size(), failed, ms, structural);
+    }
+
+    /** Internal names of the classes whose files changed since start-up: all the code that can be newer than the JVM's. */
+    private final Set<String> edited = ConcurrentHashMap.newKeySet();
+
+    private static Set<String> addedMembers() {
+        Set<String> all = new HashSet<>(Registry.ADDED_METHODS);
+        all.addAll(Registry.ADDED_FIELDS);
+        return all;
+    }
+
+    /**
+     * A compiler's output can arrive in more than one batch. When the caller of a new method or
+     * field came in before the class that gains it, the caller was installed with a plain access
+     * that the JVM cannot resolve, as the member only exists in HotBrew's bookkeeping. Now that
+     * the member is known, such callers are installed again and reach it.
+     */
+    private Set<Class<?>> relinkEarlierCallers(Set<String> knownBefore, Map<Class<?>, byte[]> batch,
+                                               Map<String, Long> newHashes, List<String> failed) {
+        Set<String> names = new HashSet<>();
+        for (String key : addedMembers()) {
+            if (!knownBefore.contains(key)) names.add(key.substring(0, key.indexOf(' ')));
+        }
+        if (names.isEmpty()) return Set.of();
+        Map<Class<?>, byte[]> callers = new LinkedHashMap<>();
+        for (String name : edited) {
+            List<Class<?>> loaded = new ArrayList<>(findLoaded(name));
+            loaded.removeAll(batch.keySet());
+            if (loaded.isEmpty()) continue;
+            Path file = apps.fileOf(name);
+            byte[] bytes = file == null ? null : readStable(file);
+            if (bytes == null || !ClassFiles.mentionsAny(bytes, names)) continue;
+            for (Class<?> c : loaded) callers.put(c, bytes);
+            newHashes.put(name, crc(bytes));
+        }
+        if (callers.isEmpty()) return Set.of();
+        Log.debug("installing again, to reach new members: " + names(callers.keySet()));
+        return structural().redefine(callers, failed);
     }
 
     private static String names(Set<Class<?>> cs) {
@@ -235,6 +285,7 @@ public final class ReloadEngine {
      */
     public synchronized int resetLazy() {
         long t0 = System.nanoTime();
+        forgetDefined();
         int fields = 0;
         int classes = 0;
         for (Class<?> c : loadedAppClasses()) {
@@ -349,45 +400,67 @@ public final class ReloadEngine {
     // ------------------------------------------------------------------ helpers
 
     private List<Class<?>> findLoaded(String internalName) {
-        if (!findLoadedClassTried) {
-            findLoadedClassTried = true;
-            findLoadedClass = openFindLoadedClass(inst);
-        }
         String binary = internalName.replace('/', '.');
         List<Class<?>> out = new ArrayList<>();
         List<WeakReference<ClassLoader>> refs = loaders.get(internalName);
-        if (refs != null && findLoadedClass != null) {
+        if (refs != null) {
             Set<ClassLoader> seen = new HashSet<>();
             for (WeakReference<ClassLoader> r : refs) {
                 ClassLoader l = r.get();
                 if (l == null || !seen.add(l)) continue;
-                try {
-                    Class<?> c = (Class<?>) findLoadedClass.invoke(l, binary);
-                    if (c != null && c.getClassLoader() == l && !out.contains(c)) out.add(c);
-                } catch (ReflectiveOperationException ignored) {
-                    // fall through to the slow path
-                }
+                Class<?> c = loadedBy(l, binary);
+                if (c != null && !out.contains(c)) out.add(c);
             }
             if (!out.isEmpty()) return out;
         }
-        if (refs == null && findLoadedClass != null && !lateAttach) return out; // never loaded from a watched dir
+        if (refs == null && !lateAttach) return out; // never loaded from a watched dir
+        // Classes loaded before the agent was attached. Matching by name alone would also hit a
+        // library or container class of the same name, so only classes from a watched directory count.
         for (Class<?> c : inst.getAllLoadedClasses()) {
-            if (c.getName().equals(binary)) out.add(c);
+            if (!c.getName().equals(binary) || out.contains(c)) continue;
+            try {
+                if (apps.isApp(c.getProtectionDomain())) out.add(c);
+            } catch (Throwable ignored) {
+                // not ours to ask
+            }
         }
         return out;
     }
 
-    private static Method openFindLoadedClass(Instrumentation inst) {
-        try {
-            Module base = Object.class.getModule();
-            inst.redefineModule(base, Set.of(), Map.of(), Map.of("java.lang", Set.of(ReloadEngine.class.getModule())),
-                    Set.of(), Map.of());
-            Method m = ClassLoader.class.getDeclaredMethod("findLoadedClass", String.class);
-            m.setAccessible(true);
-            return m;
-        } catch (Throwable t) {
-            Log.debug("findLoadedClass unavailable, using slow class lookup: " + t);
-            return null;
+    /** Classes already looked up, per defining loader. A class never changes identity, so this only grows. */
+    private final Map<ClassLoader, Map<String, WeakReference<Class<?>>>> resolved = new java.util.WeakHashMap<>();
+    /** What each loader has defined, read once per batch: asking the JVM means walking all its classes. */
+    private final Map<ClassLoader, Map<String, Class<?>>> defined = new java.util.IdentityHashMap<>();
+
+    /**
+     * The class a loader defined under a name, or null. Goes through the instrumentation API:
+     * ClassLoader.findLoadedClass would be a direct lookup, but calling it means opening java.lang
+     * to every class on the class path.
+     */
+    private Class<?> loadedBy(ClassLoader loader, String binary) {
+        synchronized (resolved) {
+            Map<String, WeakReference<Class<?>>> byName = resolved.computeIfAbsent(loader, k -> new HashMap<>());
+            WeakReference<Class<?>> known = byName.get(binary);
+            Class<?> c = known == null ? null : known.get();
+            if (c != null) return c;
+            Map<String, Class<?>> all = defined.get(loader);
+            if (all == null) {
+                all = new HashMap<>();
+                for (Class<?> k : inst.getInitiatedClasses(loader)) {
+                    if (k.getClassLoader() == loader) all.put(k.getName(), k);
+                }
+                defined.put(loader, all);
+            }
+            c = all.get(binary);
+            if (c != null) byName.put(binary, new WeakReference<>(c));
+            return c;
+        }
+    }
+
+    /** Forgets the per-batch view of what loaders have defined, so the next batch sees new classes. */
+    private void forgetDefined() {
+        synchronized (resolved) {
+            defined.clear();
         }
     }
 

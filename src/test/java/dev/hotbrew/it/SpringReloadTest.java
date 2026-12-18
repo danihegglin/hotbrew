@@ -352,4 +352,90 @@ class SpringReloadTest {
         Files.copy(staged.resolve("demo/Clock.class"), classes.resolve("demo/Clock.class"));
         awaitGet("v2 noon", "/hello");
     }
+
+    @Test
+    void addedMethodsOfProxiedBeansAndConditionalComponents() throws Exception {
+        // a class-based proxy made at start-up cannot know methods added later; with enhanced
+        // redefinition that is between the JVM and Spring, without HotBrew's linker in the call
+        org.junit.jupiter.api.Assumptions.assumeFalse(Harness.enhanced());
+        write("App", APP);
+        write("Names", """
+                package demo;
+                @org.springframework.stereotype.Component
+                public class Names { public String fix(String n) { return n.trim(); } }
+                """);
+        write("GreetingService", """
+                package demo;
+                @org.springframework.stereotype.Service
+                public class GreetingService {
+                    private final Names names;
+                    public GreetingService(Names names) { this.names = names; }
+                    @org.springframework.transaction.annotation.Transactional
+                    public String greet(String n) { return "Hello " + names.fix(n); }
+                }
+                """);
+        write("HelloController", """
+                package demo;
+                import org.springframework.web.bind.annotation.*;
+                @RestController
+                public class HelloController {
+                    private final GreetingService service;
+                    public HelloController(GreetingService service) { this.service = service; }
+                    @GetMapping("/hello") public String hello() { return service.greet(" world ") + " " + service.getClass().getName().contains("$$"); }
+                }
+                """);
+        compile();
+        launch();
+        awaitLine("Started App");
+        assertEquals("Hello world true", get("/hello")); // the service is a proxy
+
+        // A method added to the proxied service, called through the proxy: it has to run on the
+        // target, which is the object holding the injected Names. And a handler method added with
+        // @Transactional: the advice has to apply although the controller was not a proxy before.
+        write("GreetingService", """
+                package demo;
+                @org.springframework.stereotype.Service
+                public class GreetingService {
+                    private final Names names;
+                    public GreetingService(Names names) { this.names = names; }
+                    @org.springframework.transaction.annotation.Transactional
+                    public String greet(String n) { return "Hello " + names.fix(n); }
+                    public String shout(String n) { return names.fix(n).toUpperCase(); }
+                }
+                """);
+        write("HelloController", """
+                package demo;
+                import org.springframework.web.bind.annotation.*;
+                import org.springframework.transaction.support.TransactionSynchronizationManager;
+                @RestController
+                public class HelloController {
+                    private final GreetingService service;
+                    public HelloController(GreetingService service) { this.service = service; }
+                    @GetMapping("/hello") public String hello() { return service.shout(" world "); }
+                    @org.springframework.transaction.annotation.Transactional
+                    @GetMapping("/tx") public String tx() { return "tx " + TransactionSynchronizationManager.isActualTransactionActive(); }
+                    @GetMapping("/notx") public String notx() { return "tx " + TransactionSynchronizationManager.isActualTransactionActive(); }
+                }
+                """);
+        // new components: one that a profile excludes, one that it does not
+        write("GhostController", """
+                package demo;
+                import org.springframework.web.bind.annotation.*;
+                @RestController @org.springframework.context.annotation.Profile("not-active")
+                public class GhostController { @GetMapping("/ghost") public String ghost() { return "boo"; } }
+                """);
+        write("TimeController", """
+                package demo;
+                import org.springframework.web.bind.annotation.*;
+                @RestController @org.springframework.context.annotation.Profile("default")
+                public class TimeController { @GetMapping("/time") public String time() { return "noon"; } }
+                """);
+        compile();
+        awaitLine("Spring: ");
+        awaitGet("WORLD", "/hello");
+        awaitGet("tx true", "/tx");
+        awaitGet("tx false", "/notx");
+        awaitGet("noon", "/time");
+        assertEquals("404", get("/ghost"), logText());
+    }
 }

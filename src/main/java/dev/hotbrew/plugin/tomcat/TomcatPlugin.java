@@ -89,6 +89,31 @@ public final class TomcatPlugin implements ReloadListener {
         return false;
     }
 
+    /**
+     * Applies what @WebServlet and @MultipartConfig say besides name and URL patterns, as Tomcat
+     * does for the servlets it finds at start-up. Returns loadOnStartup.
+     */
+    private static int configure(Object wrapper, Class<?> c, Annotation webServlet) {
+        for (Object p : (Object[]) Reflect.call(webServlet, "initParams")) {
+            Reflect.call(wrapper, "addInitParameter", Reflect.call(p, "name"), Reflect.call(p, "value"));
+        }
+        Reflect.call(wrapper, "setAsyncSupported", Reflect.call(webServlet, "asyncSupported"));
+        int loadOnStartup = (Integer) Reflect.call(webServlet, "loadOnStartup");
+        Reflect.call(wrapper, "setLoadOnStartup", loadOnStartup);
+        String api = webServlet.annotationType().getName().startsWith("jakarta.") ? "jakarta.servlet." : "javax.servlet.";
+        ClassLoader cl = webServlet.annotationType().getClassLoader();
+        Class<?> multipart = Reflect.load(cl, api + "annotation.MultipartConfig");
+        Class<?> element = Reflect.load(cl, api + "MultipartConfigElement");
+        if (multipart != null && element != null) {
+            for (Annotation x : c.getAnnotations()) {
+                if (x.annotationType() == multipart) {
+                    Reflect.call(wrapper, "setMultipartConfigElement", Reflect.newInstance(element, x));
+                }
+            }
+        }
+        return loadOnStartup;
+    }
+
     /** Makes the context's servlet registration match the class's @WebServlet annotation. */
     private static void sync(Object ctx, Class<?> c, Class<? extends Annotation> webServlet) {
         Annotation a = c.getAnnotation(webServlet);
@@ -111,7 +136,15 @@ public final class TomcatPlugin implements ReloadListener {
             wrapper = Reflect.call(ctx, "createWrapper");
             Reflect.call(wrapper, "setName", name);
             Reflect.call(wrapper, "setServletClass", c.getName());
+            int loadOnStartup = configure(wrapper, c, a);
             Reflect.call(ctx, "addChild", wrapper);
+            if (loadOnStartup >= 0) {
+                try {
+                    Reflect.call(wrapper, "load"); // the context is already up, so nothing else would
+                } catch (RuntimeException e) {
+                    System.err.println("[HotBrew] Tomcat: cannot load " + c.getSimpleName() + " on registration: " + e);
+                }
+            }
             changes.add("registered " + c.getSimpleName());
         }
         for (String pattern : (String[]) Reflect.call(ctx, "findServletMappings")) {

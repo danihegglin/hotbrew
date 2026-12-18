@@ -26,7 +26,11 @@ import java.util.Set;
 final class Lazy {
     private Lazy() {}
 
-    /** The fields of a class that hold a map or collection now and could be lazily filled. */
+    /**
+     * The fields of a class that could be lazily filled: static, not final, a map or collection.
+     * Their values are not read here: that would run the static initializer of a class that is
+     * loaded but not in use yet.
+     */
     static Map<String, Field> candidates(Class<?> c) {
         Map<String, Field> out = new LinkedHashMap<>();
         Field[] fields;
@@ -39,12 +43,7 @@ final class Lazy {
             int mod = f.getModifiers();
             if (!Modifier.isStatic(mod) || Modifier.isFinal(mod)) continue;
             if (!Map.class.isAssignableFrom(f.getType()) && !Collection.class.isAssignableFrom(f.getType())) continue;
-            try {
-                f.setAccessible(true);
-                if (f.get(null) != null) out.put(f.getName(), f);
-            } catch (Throwable t) {
-                Log.debug("cannot read " + c.getName() + "." + f.getName() + ": " + t);
-            }
+            out.put(f.getName(), f);
         }
         return out;
     }
@@ -54,7 +53,10 @@ final class Lazy {
         List<String> done = new ArrayList<>();
         for (String name : lazy(classFile, candidates.keySet())) {
             try {
-                candidates.get(name).set(null, null);
+                Field f = candidates.get(name);
+                f.setAccessible(true);
+                if (f.get(null) == null) continue;
+                f.set(null, null);
                 done.add(name);
             } catch (Throwable t) {
                 Log.debug("cannot reset " + c.getName() + "." + name + ": " + t);

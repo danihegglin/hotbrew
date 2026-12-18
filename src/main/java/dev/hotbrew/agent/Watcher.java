@@ -30,6 +30,14 @@ final class Watcher implements Runnable {
     /** Class files that existed when their directory was first registered: later ones are new classes. */
     private final Set<Path> known = ConcurrentHashMap.newKeySet();
     private static final int MAX_BATCH_WAIT_MS = 1000;
+    /** How often to look for a deleted root directory to come back (a "clean" build removes it). */
+    private static final int LOST_ROOT_POLL_MS = 250;
+    /** The directories asked for, as opposed to the subdirectories found in them. */
+    private final Set<Path> roots = ConcurrentHashMap.newKeySet();
+    /** Roots that were deleted. Their parents aren't watched, so nothing announces their return. */
+    private final Set<Path> lost = new LinkedHashSet<>();
+    /** The file system dropped events: what changed is unknown until the roots are read again. */
+    private boolean overflowed;
 
     Watcher(Iterable<Path> roots, int quietMillis, BiConsumer<Set<Path>, Set<Path>> sink) throws IOException {
         this.ws = FileSystems.getDefault().newWatchService();
@@ -43,7 +51,10 @@ final class Watcher implements Runnable {
         }, "hotbrew-watcher-close"));
         this.quietMillis = quietMillis;
         this.sink = sink;
-        for (Path r : roots) registerTree(r, initial);
+        for (Path r : roots) {
+            this.roots.add(r);
+            registerTree(r, initial);
+        }
         known.addAll(initial);
     }
 
@@ -93,15 +104,21 @@ final class Watcher implements Runnable {
         Set<Path> created = new LinkedHashSet<>();
         try {
             while (true) {
-                WatchKey key = ws.take();
+                WatchKey key = lost.isEmpty() ? ws.take() : ws.poll(LOST_ROOT_POLL_MS, TimeUnit.MILLISECONDS);
                 long first = System.nanoTime();
-                drain(key, pending, created);
+                if (key != null) drain(key, pending, created);
                 // keep collecting until the compiler has been quiet for a moment
-                while (true) {
+                while (key != null) {
                     WatchKey more = ws.poll(quietMillis, TimeUnit.MILLISECONDS);
                     if (more == null) break;
                     drain(more, pending, created);
                     if ((System.nanoTime() - first) / 1_000_000 > MAX_BATCH_WAIT_MS) break;
+                }
+                restoreLost(pending, created);
+                if (overflowed) {
+                    overflowed = false;
+                    Log.info("The file system dropped change events; checking all watched class files");
+                    for (Path root : roots) rescan(root, pending, created);
                 }
                 if (!pending.isEmpty()) {
                     Set<Path> batch = new LinkedHashSet<>(pending);
@@ -120,8 +137,38 @@ final class Watcher implements Runnable {
         }
     }
 
+    /** Watches deleted roots again once they are back. Their class files count as changed. */
+    private void restoreLost(Set<Path> pending, Set<Path> created) {
+        for (java.util.Iterator<Path> it = lost.iterator(); it.hasNext(); ) {
+            Path root = it.next();
+            if (!Files.isDirectory(root)) continue;
+            if (rescan(root, pending, created)) {
+                it.remove();
+                Log.info("Watching " + root + " again");
+            }
+        }
+    }
+
+    /**
+     * Registers a tree again and queues every class file in it: unchanged ones are recognised by
+     * their content when the batch is applied. False when the tree could not be read.
+     */
+    private boolean rescan(Path root, Set<Path> pending, Set<Path> created) {
+        try {
+            Set<Path> found = new LinkedHashSet<>();
+            registerTree(root, found);
+            for (Path f : found) if (known.add(f)) created.add(f);
+            pending.addAll(found);
+            return true;
+        } catch (IOException e) {
+            Log.debug("cannot read " + root + ": " + e);
+            return false;
+        }
+    }
+
     /** Starts watching another directory tree. Safe to call from any thread. */
     void addRoot(Path root) {
+        roots.add(root);
         try {
             Set<Path> found = new LinkedHashSet<>();
             registerTree(root, found);
@@ -134,7 +181,11 @@ final class Watcher implements Runnable {
     private void drain(WatchKey key, Set<Path> pending, Set<Path> created) {
         Path dir = keys.get(key);
         for (WatchEvent<?> ev : key.pollEvents()) {
-            if (ev.kind() == StandardWatchEventKinds.OVERFLOW || dir == null) continue;
+            if (ev.kind() == StandardWatchEventKinds.OVERFLOW) {
+                overflowed = true;
+                continue;
+            }
+            if (dir == null) continue;
             Path p = dir.resolve((Path) ev.context());
             if (Files.isDirectory(p)) {
                 if (ev.kind() == StandardWatchEventKinds.ENTRY_CREATE) {
@@ -152,6 +203,10 @@ final class Watcher implements Runnable {
                 if (known.add(p)) created.add(p);
             }
         }
-        if (!key.reset()) keys.remove(key);
+        if (!key.reset()) {
+            keys.remove(key);
+            // a subdirectory is announced by its parent when it returns; a root has to be looked for
+            if (dir != null && roots.contains(dir)) lost.add(dir);
+        }
     }
 }

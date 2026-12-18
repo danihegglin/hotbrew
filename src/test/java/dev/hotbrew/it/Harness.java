@@ -140,6 +140,17 @@ final class Harness implements AutoCloseable {
     String update(Map<String, String> sources) throws Exception {
         stderr.clear();
         compile(sources);
+        return awaitReport();
+    }
+
+    /** Puts one compiled class file in place, as a slow compiler would, and waits for the agent's report. */
+    String deliver(Path from, String file) throws Exception {
+        stderr.clear();
+        Files.copy(from.resolve(file), classes.resolve(file), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        return awaitReport();
+    }
+
+    private String awaitReport() throws Exception {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
         String result = null;
         while (System.nanoTime() < deadline) {

@@ -158,12 +158,26 @@ class TomcatReloadTest {
         assertEquals(price, get("/price"), logText());
 
         // a new servlet, and a changed URL pattern on the existing one
-        servlet("StockServlet", "/stock", "\"stock:\" + 5", "");
+        // registered with everything its annotation says, not only the URL pattern
+        Files.writeString(webSrc.resolve("shop/StockServlet.java"), """
+                package shop;
+                import jakarta.servlet.annotation.*;
+                import jakarta.servlet.http.*;
+                @WebServlet(urlPatterns = "/stock", loadOnStartup = 1, initParams = @WebInitParam(name = "unit", value = "kg"))
+                public class StockServlet extends HttpServlet {
+                    private String loaded = "no";
+                    @Override public void init() { loaded = "init"; System.out.println("STOCK LOADED"); }
+                    @Override protected void doGet(HttpServletRequest req, HttpServletResponse resp) throws java.io.IOException {
+                        resp.getWriter().print("stock:" + 5 + getInitParameter("unit") + ":" + loaded);
+                    }
+                }
+                """);
         servlet("PriceServlet", "/prices", "\"price:\" + withTax(10)", "private int tax = 2; private int withTax(int p) { return p + tax; }");
         compile(webSrc, webClasses, cp + File.pathSeparator + webClasses);
+        awaitLine("STOCK LOADED"); // loadOnStartup: loaded on registration, before any request
         awaitLine("Tomcat: ");
         Thread.sleep(500);
-        assertEquals("stock:5", get("/stock"), logText());
+        assertEquals("stock:5kg:init", get("/stock"), logText());
         assertEquals(price, get("/prices"), logText());
         assertEquals("404", get("/price"), logText());
     }

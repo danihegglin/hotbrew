@@ -88,7 +88,7 @@ public final class Shapes {
         }
         Class<?> bridge = null;
         if (!methods.isEmpty()) {
-            String name = c.getName().replace('.', '/') + "$$HBBridge$" + st.version;
+            String name = c.getName().replace('.', '/') + BRIDGE_MARK + st.version;
             try {
                 byte[] bytes = Bridges.generate(a.next, methods, name, st.companion.getName().replace('.', '/'));
                 bridge = Main.engine().structural().defineNextTo(c, bytes);
@@ -106,7 +106,14 @@ public final class Shapes {
         return e == null ? Set.of() : e.onReloadLoaded();
     }
 
-    public static boolean isBridge(Class<?> c) { return c.getName().contains("$$HBBridge$"); }
+    /**
+     * Between the name of a class and the version number in the name of its bridge. A single "$":
+     * Spring takes any class with "$$" in its name for a generated proxy and would then proxy the
+     * bridge's superclass instead of the bridge.
+     */
+    public static final String BRIDGE_MARK = "$HBBridge$";
+
+    public static boolean isBridge(Class<?> c) { return c.getName().contains(BRIDGE_MARK); }
 
     private static Analysis analysis(Class<?> c) {
         ReloadEngine e = Main.engine();

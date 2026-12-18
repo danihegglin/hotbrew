@@ -52,7 +52,8 @@ public final class HotBrewAgent {
     /** Copies the runtime package into its own jar so the boot loader serves exactly those classes. */
     private static File runtimeJar() throws IOException, URISyntaxException {
         Path src = Paths.get(HotBrewAgent.class.getProtectionDomain().getCodeSource().getLocation().toURI());
-        File out = File.createTempFile("hotbrew-rt", ".jar");
+        // goes on the boot class path: Files.createTempFile makes it readable and writable by the owner only
+        File out = Files.createTempFile("hotbrew-rt", ".jar").toFile();
         out.deleteOnExit();
         try (JarOutputStream jos = new JarOutputStream(new FileOutputStream(out))) {
             if (Files.isDirectory(src)) {
